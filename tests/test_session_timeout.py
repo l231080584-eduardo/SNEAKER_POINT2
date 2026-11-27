@@ -93,6 +93,22 @@ class SessionTimeoutTests(unittest.TestCase):
         with client.session_transaction() as browser_session:
             self.assertGreater(browser_session["_last_activity"], previous_activity)
 
+    def test_authenticated_page_schedules_reload_after_idle_timeout(self):
+        client = index.app.test_client()
+        with client.session_transaction() as browser_session:
+            browser_session.update({
+                "loggedin": True,
+                "role": "customer",
+                "id_cliente": 7,
+                "_last_activity": datetime.now(timezone.utc).timestamp(),
+            })
+
+        with patch.object(index, "_db_query", return_value=[]):
+            response = client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"window.location.reload(), 61000", response.data)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,12 @@ def enforce_authenticated_session_timeout():
     session["_last_activity"] = now
     return None
 
+
+@app.context_processor
+def inject_session_idle_timeout():
+    return {"session_idle_timeout_ms": int(SESSION_IDLE_TIMEOUT.total_seconds() * 1000)}
+
+
 DB_HOST = os.getenv("DB_HOST")
 DB_PORT = os.getenv("DB_PORT")
 DB_NAME = os.getenv("DB_NAME")
