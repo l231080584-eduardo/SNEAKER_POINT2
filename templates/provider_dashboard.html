@@ -3,7 +3,7 @@
 {% block title %}Portal proveedor{% endblock %}
 
 {% block content %}
-<div class="dashboard-heading"><div><p class="section-kicker">Portal privado · {{ session.get('nombre_proveedor') }}</p><h1>Mis productos</h1><p>Administra tus modelos. Cada cambio vuelve a revisión administrativa antes de aparecer en tienda.</p></div></div>
+<div class="dashboard-heading"><div><p class="section-kicker">Portal privado · {{ session.get('nombre_proveedor') }}</p><h1>Mis productos</h1><p>Administra tus modelos. Cada cambio vuelve a revisión del catálogo antes de aparecer en tienda.</p></div></div>
 <div class="provider-workspace">
     <form action="{{ url_for('provider_product_create') }}" method="POST" class="standard-form provider-create-form"><h2>Agregar producto</h2>
         <div class="form-group"><label for="nombre">Modelo</label><input id="nombre" name="nombre" required></div>

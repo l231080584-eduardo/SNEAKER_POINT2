@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+.idea
+tests
+scripts
+static
+__pycache__
+**/__pycache__/**
+*.py[cod]
+Abrir bloc de notas.onetoc2

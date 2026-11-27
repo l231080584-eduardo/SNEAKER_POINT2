@@ -36,8 +36,12 @@
                 <input type="text" id="apellido" name="apellido" required>
             </div>
             <div class="form-group">
-                <label for="telefono">Teléfono:</label>
-                <input type="text" id="telefono" name="telefono" required>
+                <label for="telefono">Teléfono móvil:</label>
+                <div class="phone-country-field">
+                    <span class="phone-country-prefix" aria-hidden="true">+52</span>
+                    <input type="tel" id="telefono" name="telefono" inputmode="numeric" autocomplete="tel-national" pattern="[0-9]{10}" minlength="10" maxlength="10" placeholder="5512345678" aria-describedby="telefono-ayuda" required>
+                </div>
+                <small id="telefono-ayuda">Escribe los 10 dígitos de tu número; el prefijo +52 se guardará automáticamente.</small>
             </div>
             <div class="form-group">
                 <label for="correo">Correo Electrónico:</label>

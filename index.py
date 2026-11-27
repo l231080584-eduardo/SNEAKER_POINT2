@@ -1,27 +1,86 @@
 
 from functools import wraps
 from decimal import Decimal, InvalidOperation
+import base64
 import hashlib
 import hmac
+import io
+import json
 import logging
 import math
 import os
+import random
 import re
+import secrets
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import mercadopago
 import psycopg2
+import pyotp
+import qrcode
+from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
-from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import (
+    Flask,
+    Response,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import check_password_hash, generate_password_hash
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 load_dotenv()
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder="public/static", static_url_path="/static")
 app.secret_key = os.getenv("SECRET_KEY") or os.urandom(32)
+SESSION_IDLE_TIMEOUT = timedelta(minutes=10)
+
+
+@app.before_request
+def enforce_authenticated_session_timeout():
+    if request.endpoint == "static" or not session.get("loggedin"):
+        return None
+
+    now = datetime.now(timezone.utc).timestamp()
+    last_activity = session.get("_last_activity")
+    if last_activity is None:
+        session["_last_activity"] = now
+        return None
+
+    expired = (
+        not isinstance(last_activity, (int, float))
+        or not math.isfinite(last_activity)
+        or (now >= last_activity and now - last_activity >= SESSION_IDLE_TIMEOUT.total_seconds())
+    )
+    if expired:
+        role = session.get("role")
+        cart = session.get("cart") if role == "customer" else None
+        session.clear()
+        if cart:
+            session["pending_items"] = cart
+
+        message = "Tu sesión expiró por inactividad. Inicia sesión de nuevo."
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify({"error": message}), 401
+
+        flash(message, "warning")
+        login_endpoint = {
+            "customer": "login",
+            "provider": "provider_login",
+        }.get(role, "login")
+        return redirect(url_for(login_endpoint))
+
+    session["_last_activity"] = now
+    return None
 
 DB_HOST = os.getenv("DB_HOST")
 DB_PORT = os.getenv("DB_PORT")
@@ -46,6 +105,258 @@ if MP_BASE_URL:
         raise ValueError("MERCADOPAGO_BASE_URL debe ser una URL pública HTTPS.")
 
 mp_sdk = mercadopago.SDK(MP_ACCESS_TOKEN) if MP_ACCESS_TOKEN else None
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+OTP_DELIVERY_MODE = os.getenv("OTP_DELIVERY_MODE", "provider").strip().lower()
+if OTP_DELIVERY_MODE not in {"provider", "console"}:
+    raise ValueError("OTP_DELIVERY_MODE debe ser 'provider' o 'console'.")
+if OTP_DELIVERY_MODE == "console" and APP_ENV != "development":
+    raise ValueError("OTP_DELIVERY_MODE=console solo se permite con APP_ENV=development.")
+logging.info("OTP delivery mode configured: %s", OTP_DELIVERY_MODE)
+
+
+def _generate_otp():
+    return f"{secrets.randbelow(1000000):06d}"
+
+
+def _otp_hash(code):
+    secret = (os.getenv("OTP_HMAC_SECRET") or app.secret_key).encode("utf-8")
+    return hmac.new(secret, str(code).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _totp_cipher():
+    secret_key = app.secret_key
+    if isinstance(secret_key, str):
+        secret_key = secret_key.encode("utf-8")
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret_key).digest())
+    return Fernet(key)
+
+
+def _encrypt_totp_secret(secret):
+    return _totp_cipher().encrypt(secret.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_totp_secret(encrypted_secret):
+    try:
+        return _totp_cipher().decrypt(encrypted_secret.encode("ascii")).decode("utf-8")
+    except InvalidToken as error:
+        logging.exception("Could not decrypt a customer TOTP secret")
+        raise RuntimeError(
+            "No se pudo leer el secreto TOTP. Verifica que SECRET_KEY sea estable."
+        ) from error
+
+
+def _verify_totp(secret, code):
+    if not re.fullmatch(r"\d{6}", str(code or "")):
+        return False
+    return pyotp.TOTP(secret).verify(str(code), valid_window=1)
+
+
+def _totp_setup_for_customer(user_id, email):
+    customer = _db_query(
+        "SELECT totp_secret, totp_enabled FROM clientes WHERE id_clientes=%s",
+        (user_id,),
+        fetch_one=True,
+    )
+    if not customer:
+        return None
+    if customer["totp_enabled"]:
+        return {"enabled": True}
+
+    encrypted_secret = customer["totp_secret"]
+    if not encrypted_secret:
+        secret = pyotp.random_base32()
+        _db_query(
+            """UPDATE clientes SET totp_secret=%s
+               WHERE id_clientes=%s AND totp_secret IS NULL AND totp_enabled=FALSE""",
+            (_encrypt_totp_secret(secret), user_id),
+            commit=True,
+        )
+        customer = _db_query(
+            "SELECT totp_secret, totp_enabled FROM clientes WHERE id_clientes=%s",
+            (user_id,),
+            fetch_one=True,
+        )
+        if not customer or not customer["totp_secret"]:
+            raise RuntimeError("No se pudo guardar el secreto de la app autenticadora.")
+        if customer["totp_enabled"]:
+            return {"enabled": True}
+        encrypted_secret = customer["totp_secret"]
+
+    secret = _decrypt_totp_secret(encrypted_secret)
+    provisioning_uri = pyotp.TOTP(secret).provisioning_uri(
+        name=email,
+        issuer_name="Sneaker Point",
+    )
+    image = qrcode.make(provisioning_uri)
+    image_buffer = io.BytesIO()
+    image.save(image_buffer, format="PNG")
+    qr_data_url = "data:image/png;base64," + base64.b64encode(
+        image_buffer.getvalue()
+    ).decode("ascii")
+    return {
+        "enabled": False,
+        "qr_data_url": qr_data_url,
+        "manual_secret": secret,
+    }
+
+
+def _is_missing_totp_schema_column(error):
+    message = str(error).lower()
+    has_totp_column = "totp_secret" in message or "totp_enabled" in message
+    missing_column_markers = ("does not exist", "invalid column", "unknown column")
+    return has_totp_column and any(marker in message for marker in missing_column_markers)
+
+
+def _create_otp_record(user_id, otp_type, code_hash):
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    conn = None
+    cur = None
+    try:
+        conn = get_conn()
+        cur = _cursor(conn)
+        _execute(
+            cur,
+            "UPDATE codigos_otp SET usado=TRUE WHERE usuario_id=%s AND tipo=%s AND usado=FALSE",
+            (user_id, otp_type),
+        )
+        _execute(
+            cur,
+            """INSERT INTO codigos_otp (usuario_id, codigo_hash, tipo, expira_en, usado, intentos)
+               VALUES (%s, %s, %s, %s, FALSE, 0) RETURNING id""",
+            (user_id, code_hash, otp_type, expires_at),
+        )
+        otp_id = _fetchone(cur)["id"]
+        conn.commit()
+        return otp_id, expires_at
+    except Exception:
+        if conn:
+            conn.rollback()
+        logging.exception("Could not create OTP record")
+        raise
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+def _create_otp(user_id, otp_type):
+    code = _generate_otp()
+    _, expires_at = _create_otp_record(user_id, otp_type, _otp_hash(code))
+    return code, expires_at
+
+
+def _send_email_otp(email, code):
+    if OTP_DELIVERY_MODE == "console":
+        logging.warning("[OTP DEV] LOGIN_EMAIL: %s", code)
+        return
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_email = os.getenv("RESEND_FROM_EMAIL", "").strip()
+    if not api_key:
+        raise RuntimeError("RESEND_API_KEY no está configurado.")
+    if not from_email:
+        raise RuntimeError("RESEND_FROM_EMAIL no está configurado.")
+    try:
+        import resend
+        resend.api_key = api_key
+        response = resend.Emails.send({
+            "from": from_email,
+            "to": [email],
+            "subject": "Tu código de acceso - Sneaker Point",
+            "html": f"<p>Tu código de verificación es <strong>{code}</strong>.</p><p>Caduca en 5 minutos.</p>",
+        })
+        email_id = (
+            response.get("id")
+            if isinstance(response, dict)
+            else getattr(response, "id", None)
+        )
+        if email_id:
+            logging.info("Resend accepted login OTP email id=%s", email_id)
+        else:
+            logging.info("Resend accepted login OTP request")
+        return response
+    except Exception as error:
+        logging.exception("Resend OTP delivery failed")
+        raise RuntimeError("No se pudo enviar el código por correo.") from error
+
+
+def _latest_otp(user_id, otp_type):
+    otp = _db_query(
+        """SELECT id, codigo_hash, expira_en, usado, intentos
+           FROM codigos_otp
+           WHERE usuario_id=%s AND tipo=%s
+           ORDER BY expira_en DESC, id DESC""",
+        (user_id, otp_type),
+        fetch_one=True,
+    )
+    return otp
+
+
+def _otp_record_status(otp):
+    if not otp:
+        return "Solicita un código nuevo.", 400
+    if otp["usado"]:
+        return "Este código ya fue utilizado.", 400
+    if int(otp["intentos"]) >= 3:
+        return "Superaste el máximo de 3 intentos.", 429
+
+    expires_at = otp["expira_en"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) >= expires_at:
+        return "El código expiró. Solicita uno nuevo.", 400
+    return None, 200
+
+
+def _record_otp_attempt(otp, attempts=None):
+    if attempts is not None:
+        _db_query(
+            "UPDATE codigos_otp SET intentos=%s WHERE id=%s",
+            (attempts, otp["id"]),
+            commit=True,
+        )
+        return attempts
+    _db_query(
+        "UPDATE codigos_otp SET intentos=intentos+1 WHERE id=%s AND intentos<3",
+        (otp["id"],),
+        commit=True,
+    )
+    updated = _db_query(
+        "SELECT intentos FROM codigos_otp WHERE id=%s",
+        (otp["id"],),
+        fetch_one=True,
+    )
+    return int(updated["intentos"])
+
+
+def _mark_otp_used(otp_id):
+    _db_query(
+        "UPDATE codigos_otp SET usado=TRUE WHERE id=%s",
+        (otp_id,),
+        commit=True,
+    )
+
+
+def _consume_otp(user_id, otp_type, code):
+    if not re.fullmatch(r"\d{6}", str(code or "")):
+        return False, "El código debe tener 6 dígitos.", 400
+    otp = _latest_otp(user_id, otp_type)
+    message, status = _otp_record_status(otp)
+    if message:
+        return False, message, status
+    if not otp["codigo_hash"]:
+        return False, "Este código no puede verificarse. Solicita uno nuevo.", 400
+
+    if not hmac.compare_digest(str(otp["codigo_hash"]), _otp_hash(code)):
+        attempts = _record_otp_attempt(otp)
+        if attempts >= 3:
+            return False, "Código incorrecto. Superaste el máximo de 3 intentos.", 429
+        return False, f"Código incorrecto. Te quedan {3 - attempts} intento(s).", 400
+
+    _mark_otp_used(otp["id"])
+    return True, "Código verificado.", 200
 
 
 def get_conn():
@@ -229,7 +540,6 @@ def role_required(role, login_endpoint):
 
 
 customer_required = role_required("customer", "login")
-admin_required = role_required("admin", "admin_login")
 provider_required = role_required("provider", "provider_login")
 
 
@@ -255,6 +565,33 @@ def is_valid_password(password):
     )
 
 
+def _normalize_mx_phone(phone):
+    value = str(phone or "").strip()
+    if not value or not re.fullmatch(r"[+0-9\s().-]+", value):
+        return None
+    digits = re.sub(r"[^0-9]", "", value)
+    if value.startswith("+"):
+        if not digits.startswith("52"):
+            return None
+        digits = digits[2:]
+    elif len(digits) == 12 and digits.startswith("52"):
+        digits = digits[2:]
+    if len(digits) != 10:
+        return None
+    return f"+52{digits}"
+
+
+def _save_normalized_customer_phone(user_id, phone):
+    normalized = _normalize_mx_phone(phone)
+    if normalized and normalized != str(phone or "").strip():
+        _db_query(
+            "UPDATE clientes SET telefono=%s WHERE id_clientes=%s",
+            (normalized, user_id),
+            commit=True,
+        )
+    return normalized
+
+
 def safe_next(default_endpoint):
     next_path = request.form.get("next") or request.args.get("next")
     parsed = urlsplit(next_path or "")
@@ -263,7 +600,75 @@ def safe_next(default_endpoint):
     return url_for(default_endpoint)
 
 
+def _reconcile_mp_cart():
+    pending_orders = session.get("mp_pending_order_carts", {})
+    if not pending_orders:
+        return
+
+    cart = dict(session.get("cart", {}))
+    remaining_orders = dict(pending_orders)
+    for order_id, purchased_items in pending_orders.items():
+        order = _db_query(
+            "SELECT estado FROM pedidos WHERE id_pedido = %s AND id_clientes = %s",
+            (int(order_id), session["id_cliente"]),
+            fetch_one=True,
+        )
+        if not order or order["estado"] == "cancelado":
+            remaining_orders.pop(order_id, None)
+            continue
+        if order["estado"] != "pagado":
+            continue
+
+        for cart_key, purchased_quantity in purchased_items.items():
+            remaining_quantity = int(cart.get(cart_key, 0)) - int(purchased_quantity)
+            if remaining_quantity > 0:
+                cart[cart_key] = remaining_quantity
+            else:
+                cart.pop(cart_key, None)
+        remaining_orders.pop(order_id, None)
+
+    if cart != session.get("cart", {}):
+        if cart:
+            session["cart"] = cart
+        else:
+            session.pop("cart", None)
+        session.modified = True
+    if remaining_orders != pending_orders:
+        if remaining_orders:
+            session["mp_pending_order_carts"] = remaining_orders
+        else:
+            session.pop("mp_pending_order_carts", None)
+        session.modified = True
+
+
+def _remove_mp_order_from_cart(order_id):
+    pending_orders = dict(session.get("mp_pending_order_carts", {}))
+    purchased_items = pending_orders.pop(str(order_id), None)
+    if purchased_items is None:
+        session.pop("cart", None)
+    else:
+        cart = dict(session.get("cart", {}))
+        for cart_key, purchased_quantity in purchased_items.items():
+            remaining_quantity = int(cart.get(cart_key, 0)) - int(purchased_quantity)
+            if remaining_quantity > 0:
+                cart[cart_key] = remaining_quantity
+            else:
+                cart.pop(cart_key, None)
+        if cart:
+            session["cart"] = cart
+        else:
+            session.pop("cart", None)
+
+    if pending_orders:
+        session["mp_pending_order_carts"] = pending_orders
+    else:
+        session.pop("mp_pending_order_carts", None)
+    session.modified = True
+
+
 def _cart_details(cart_name="cart"):
+    if cart_name == "cart" and session.get("role") == "customer":
+        _reconcile_mp_cart()
     cart = session.get(cart_name, {})
     if not cart:
         return [], 0
@@ -297,6 +702,24 @@ def _cart_details(cart_name="cart"):
             items.append({"producto": product, "cantidad": quantity, "talla_seleccionada": size, "subtotal": subtotal, "cart_key": key})
             total += subtotal
     return items, total
+
+
+def _cart_api_payload(items, total):
+    return {
+        "items": [{
+            "cart_key": item["cart_key"],
+            "name": item["producto"]["nombre"],
+            "brand": item["producto"].get("marca") or "",
+            "image": item["producto"].get("imagen_url") or "",
+            "size": item["talla_seleccionada"],
+            "price": float(item["producto"]["precio"]),
+            "quantity": item["cantidad"],
+            "stock": item["producto"]["stock"],
+            "subtotal": float(item["subtotal"]),
+        } for item in items],
+        "count": sum(item["cantidad"] for item in items),
+        "total": float(total),
+    }
 
 
 def _is_child_shoe(product):
@@ -415,65 +838,242 @@ def index():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
+        lock_remaining = _customer_login_lock_remaining()
+        if lock_remaining > 0:
+            message = (
+                "Demasiados intentos. Podrás volver a iniciar sesión cuando termine "
+                "el bloqueo."
+            )
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({
+                    "error": message,
+                    "retryAfter": math.ceil(lock_remaining),
+                }), 429
+            flash(message, "error")
+            return _render_customer_login(status_code=429)
+
+        pending_captcha = session.get("pending_login_captcha")
+        if isinstance(pending_captcha, dict):
+            now = datetime.now(timezone.utc).timestamp()
+            created_at = pending_captcha.get("created_at")
+            pending_is_fresh = (
+                isinstance(created_at, (int, float))
+                and 0 <= now - created_at < LOGIN_PUZZLE_LIFETIME.total_seconds()
+            )
+            if not pending_is_fresh:
+                session.pop("pending_login_captcha", None)
+                session.pop("customer_login_puzzle", None)
+                message = "La verificación expiró. Inicia sesión de nuevo."
+                if request.accept_mimetypes.best == "application/json":
+                    return jsonify({"error": message}), 400
+                flash(message, "error")
+                return redirect(url_for("login"))
+
+            puzzle = _load_login_puzzle("customer_login_puzzle")
+            position = request.form.get("captcha_position", "")
+            try:
+                submitted_position = int(position)
+                created_at = puzzle.get("created_at") if isinstance(puzzle, dict) else None
+                puzzle_is_fresh = (
+                    isinstance(created_at, (int, float))
+                    and 0 <= now - created_at < LOGIN_PUZZLE_LIFETIME.total_seconds()
+                )
+                captcha_valid = (
+                    isinstance(puzzle, dict)
+                    and request.form.get("puzzle_id") == puzzle.get("id")
+                    and puzzle_is_fresh
+                    and abs(submitted_position - puzzle.get("target", -1000)) <= 5
+                )
+            except (TypeError, ValueError):
+                captcha_valid = False
+
+            if not captcha_valid:
+                _new_customer_login_puzzle()
+                message = "El CAPTCHA no coincide. Intenta resolver el nuevo reto."
+                if request.accept_mimetypes.best == "application/json":
+                    return jsonify({
+                        "error": message,
+                        "requiresCaptcha": True,
+                    }), 400
+                flash(message, "error")
+                return _render_customer_login(status_code=400)
+
+            session.pop("customer_login_puzzle", None)
+            try:
+                code, _ = _create_otp(pending_captcha["id_cliente"], "LOGIN_EMAIL")
+                _send_email_otp(pending_captcha["correo"], code)
+            except Exception as error:
+                logging.exception("Could not start login OTP")
+                message = str(error)
+                _new_customer_login_puzzle()
+                if request.accept_mimetypes.best == "application/json":
+                    return jsonify({
+                        "error": message,
+                        "requiresCaptcha": True,
+                    }), 503
+                flash(message, "error")
+                return _render_customer_login(status_code=503)
+
+            session["pending_login"] = {
+                "id_cliente": pending_captcha["id_cliente"],
+                "nombre": pending_captcha["nombre"],
+                "next": pending_captcha["next"],
+            }
+            session.pop("pending_login_captcha", None)
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({"requiresOtp": True, "destination": "email"}), 200
+            return redirect(url_for("login", otp=1))
+
         email = request.form.get("correo", "").strip().lower()
         password = request.form.get("contraseña", "")
+        session.pop("pending_login", None)
         try:
             customer = _db_query(
-                "SELECT id_clientes, nombre, contraseña FROM clientes WHERE LOWER(correo) = %s",
+                "SELECT id_clientes, nombre, correo, contraseña FROM clientes WHERE LOWER(correo) = %s",
                 (email,), fetch_one=True,
             )
-        except Exception:
-            customer = None
+        except Exception as error:
+            logging.exception("Could not look up customer during login")
+            message = "No fue posible verificar tus credenciales. Intenta de nuevo."
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({"error": message}), 503
+            flash(message, "error")
+            return _render_customer_login(status_code=503)
         valid, legacy = password_matches(customer["contraseña"], password) if customer else (False, False)
         if customer and valid:
+            session.pop("customer_login_failures", None)
+            session.pop("customer_login_blocked_until", None)
+            session.pop("customer_login_puzzle", None)
             if legacy:
                 _db_query("UPDATE clientes SET contraseña = %s WHERE id_clientes = %s", (generate_password_hash(password), customer["id_clientes"]), commit=True)
-            pending_items = session.pop("pending_items", {})
-            pending_favorites = session.pop("pending_favorites", [])
-            session.clear()
-            session.update({"loggedin": True, "role": "customer", "id_cliente": customer["id_clientes"], "nombre_cliente": customer["nombre"]})
-            if pending_items:
-                session["cart"] = pending_items
-            if pending_favorites:
-                session["pending_favorites"] = pending_favorites
-            flash(f"Hola, {customer['nombre']}. Ya puedes continuar.", "success")
-            return redirect(safe_next("index"))
+            _new_customer_login_puzzle()
+            session["pending_login_captcha"] = {
+                "id_cliente": customer["id_clientes"],
+                "nombre": customer["nombre"],
+                "correo": customer["correo"],
+                "next": safe_next("index"),
+                "created_at": datetime.now(timezone.utc).timestamp(),
+            }
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({"requiresCaptcha": True}), 200
+            flash("Resuelve el CAPTCHA para recibir tu código de verificación.", "info")
+            return redirect(url_for("login", captcha=1))
+
+        attempts = session.get("customer_login_failures", 0)
+        if type(attempts) is not int or attempts < 0:
+            attempts = 0
+        attempts += 1
+        session["customer_login_failures"] = attempts
+        if attempts >= CUSTOMER_LOGIN_MAX_FAILURES:
+            session["customer_login_blocked_until"] = (
+                datetime.now(timezone.utc).timestamp()
+                + CUSTOMER_LOGIN_LOCK_DURATION.total_seconds()
+            )
+            message = "Demasiados intentos. El inicio de sesión se bloqueó durante 3 minutos."
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({
+                    "error": message,
+                    "retryAfter": int(CUSTOMER_LOGIN_LOCK_DURATION.total_seconds()),
+                }), 429
+            flash(message, "error")
+            return _render_customer_login(status_code=429)
+
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify({
+                "error": "Correo o contraseña incorrectos.",
+                "attemptsRemaining": CUSTOMER_LOGIN_MAX_FAILURES - attempts,
+            }), 401
         flash("Correo o contraseña incorrectos.", "error")
-    return render_template("login.html")
+    elif request.args.get("otp") != "1" and request.args.get("captcha") != "1":
+        session.pop("pending_login", None)
+        session.pop("pending_login_captcha", None)
+        session.pop("customer_login_puzzle", None)
+    elif request.args.get("captcha") == "1":
+        pending_captcha = session.get("pending_login_captcha")
+        created_at = pending_captcha.get("created_at") if isinstance(pending_captcha, dict) else None
+        if (
+            not isinstance(created_at, (int, float))
+            or not 0 <= datetime.now(timezone.utc).timestamp() - created_at
+            < LOGIN_PUZZLE_LIFETIME.total_seconds()
+        ):
+            session.pop("pending_login_captcha", None)
+            session.pop("customer_login_puzzle", None)
+            flash("La verificación expiró. Inicia sesión de nuevo.", "error")
+            return redirect(url_for("login"))
+    return _render_customer_login()
+
+
+@app.route("/login/verificar-otp", methods=["POST"])
+def login_verificar_otp():
+    pending = session.get("pending_login")
+    if not pending:
+        return jsonify({"error": "Inicia sesión primero."}), 401
+    code = request.form.get("codigo") or (request.get_json(silent=True) or {}).get("codigo")
+    valid, message, status = _consume_otp(pending["id_cliente"], "LOGIN_EMAIL", code)
+    if not valid:
+        return jsonify({"error": message}), status
+
+    pending_items = session.pop("pending_items", {})
+    pending_favorites = session.pop("pending_favorites", [])
+    session.clear()
+    session.update({
+        "loggedin": True,
+        "role": "customer",
+        "id_cliente": pending["id_cliente"],
+        "nombre_cliente": pending["nombre"],
+    })
+    session["_last_activity"] = datetime.now(timezone.utc).timestamp()
+    if pending_items:
+        session["cart"] = pending_items
+    if pending_favorites:
+        session["pending_favorites"] = pending_favorites
+    destination = pending.get("next") or url_for("index")
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify({"authenticated": True, "redirect": destination}), 200
+    flash("Verificación completada. Ya puedes continuar.", "success")
+    return redirect(destination)
+
+
+@app.route("/login/reenviar-otp", methods=["POST"])
+def login_reenviar_otp():
+    pending = session.get("pending_login")
+    if not pending:
+        return jsonify({"error": "Inicia sesión primero."}), 401
+    customer = _db_query(
+        "SELECT correo FROM clientes WHERE id_clientes=%s",
+        (pending["id_cliente"],), fetch_one=True,
+    )
+    if not customer:
+        return jsonify({"error": "Usuario no encontrado."}), 404
+    try:
+        code, _ = _create_otp(pending["id_cliente"], "LOGIN_EMAIL")
+        _send_email_otp(customer["correo"], code)
+    except Exception as error:
+        return jsonify({"error": str(error)}), 503
+    return jsonify({"sent": True, "message": "Se envió un código nuevo."}), 200
 
 
 @app.route("/registro", methods=["GET", "POST"])
 def registro():
     if request.method == "POST":
-        print("========== POST /registro ==========")
-        print("DATOS RECIBIDOS:", request.form.to_dict())
-
         nombre = request.form.get("nombre", "").strip()
         apellido = request.form.get("apellido", "").strip()
         correo = request.form.get("correo", "").strip().lower()
-        telefono = request.form.get("telefono", "").strip()
+        telefono = _normalize_mx_phone(request.form.get("telefono", ""))
         password = request.form.get("contraseña", "")
 
-        print("nombre:", nombre)
-        print("apellido:", apellido)
-        print("correo:", correo)
-        print("telefono:", telefono)
-        print("contraseña recibida:", bool(password))
-
         if not all([nombre, apellido, correo, telefono, password]):
-            print("ERROR: FALTA ALGÚN CAMPO")
-            flash("Completa todos los campos.", "error")
+            if not telefono:
+                flash("Ingresa los 10 dígitos de tu teléfono mexicano; se guardará con +52.", "error")
+            else:
+                flash("Completa todos los campos.", "error")
             return render_template("registro.html")
         if not is_valid_password(password):
             flash("La contraseña debe tener entre 8 y 20 caracteres e incluir mayúscula, minúscula, número y símbolo.", "error")
             return render_template("registro.html")
 
         try:
-            print("Intentando generar hash...")
             password_hash = generate_password_hash(password)
-            print("Hash generado correctamente.")
-
-            print("Intentando INSERT en clientes...")
 
             _db_query(
                 """
@@ -485,41 +1085,186 @@ def registro():
                 commit=True,
             )
 
-            print("USUARIO INSERTADO CORRECTAMENTE")
-
             flash("Cuenta creada. Inicia sesión para comprar.", "success")
             return redirect(url_for("login"))
 
         except Exception as e:
             if _is_integrity_error(e):
-                print("ERROR: CORREO DUPLICADO O RESTRICCIÓN DE BASE DE DATOS")
                 logging.exception("ERROR DE INTEGRIDAD AL REGISTRAR USUARIO")
                 flash("Ese correo ya tiene una cuenta.", "error")
                 return render_template("registro.html")
-            print("ERROR GENERAL AL REGISTRAR:", repr(e))
             logging.exception("ERROR AL REGISTRAR USUARIO")
-            flash(f"Error: {e}", "error")
+            flash("No fue posible crear la cuenta. Intenta de nuevo.", "error")
 
     return render_template("registro.html")
 
 
-@app.route("/admin/login", methods=["GET", "POST"])
-def admin_login():
-    if request.method == "POST":
-        email = request.form.get("correo", "").strip().lower()
-        password = request.form.get("contraseña", "")
-        configured_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
-        password_hash = os.getenv("ADMIN_PASSWORD_HASH", "")
-        try:
-            valid = bool(configured_email and email == configured_email and password_hash and check_password_hash(password_hash, password))
-        except (TypeError, ValueError):
-            valid = False
-        if valid:
-            session.clear()
-            session.update({"loggedin": True, "role": "admin", "nombre_admin": "Administración"})
-            return redirect(url_for("admin_dashboard"))
-        flash("Credenciales administrativas incorrectas o no configuradas.", "error")
-    return render_template("admin_login.html")
+LOGIN_PUZZLE_WIDTH = 320
+LOGIN_PUZZLE_HEIGHT = 140
+LOGIN_PUZZLE_PIECE_SIZE = 52
+LOGIN_PUZZLE_START_X = 10
+LOGIN_PUZZLE_TOP = 43
+LOGIN_PUZZLE_MAX_OFFSET = (
+    LOGIN_PUZZLE_WIDTH - LOGIN_PUZZLE_START_X - LOGIN_PUZZLE_PIECE_SIZE
+)
+LOGIN_PUZZLE_MIN_OFFSET = 38
+LOGIN_PUZZLE_LIFETIME = timedelta(minutes=5)
+CUSTOMER_LOGIN_MAX_FAILURES = 3
+CUSTOMER_LOGIN_LOCK_DURATION = timedelta(minutes=3)
+
+
+def _new_login_puzzle(session_key):
+    puzzle = {
+        "id": secrets.token_urlsafe(16),
+        "seed": secrets.randbits(32),
+        "target": secrets.randbelow(
+            LOGIN_PUZZLE_MAX_OFFSET - LOGIN_PUZZLE_MIN_OFFSET + 1
+        ) + LOGIN_PUZZLE_MIN_OFFSET,
+        "created_at": datetime.now(timezone.utc).timestamp(),
+    }
+    encrypted_payload = _totp_cipher().encrypt(json.dumps(puzzle).encode("utf-8"))
+    session[session_key] = {
+        "id": puzzle["id"],
+        "payload": encrypted_payload.decode("ascii"),
+    }
+    return puzzle
+
+
+def _new_customer_login_puzzle():
+    return _new_login_puzzle("customer_login_puzzle")
+
+
+def _load_login_puzzle(session_key):
+    stored = session.get(session_key)
+    if not isinstance(stored, dict):
+        return None
+    try:
+        payload = _totp_cipher().decrypt(stored["payload"].encode("ascii"))
+        puzzle = json.loads(payload.decode("utf-8"))
+    except (InvalidToken, KeyError, TypeError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(puzzle, dict) or puzzle.get("id") != stored.get("id"):
+        return None
+    return puzzle
+
+
+def _load_customer_login_puzzle():
+    return _load_login_puzzle("customer_login_puzzle")
+
+
+def _customer_login_lock_remaining():
+    blocked_until = session.get("customer_login_blocked_until")
+    if blocked_until is None:
+        return 0
+    if (
+        type(blocked_until) not in (int, float)
+        or not math.isfinite(blocked_until)
+    ):
+        session.pop("customer_login_blocked_until", None)
+        session.pop("customer_login_failures", None)
+        return 0
+
+    remaining = blocked_until - datetime.now(timezone.utc).timestamp()
+    if remaining <= 0:
+        session.pop("customer_login_blocked_until", None)
+        session.pop("customer_login_failures", None)
+        return 0
+    return remaining
+
+
+def _render_customer_login(status_code=200):
+    captcha_stage = isinstance(session.get("pending_login_captcha"), dict)
+    puzzle = _load_customer_login_puzzle() if captcha_stage else None
+    if captcha_stage and not isinstance(puzzle, dict):
+        puzzle = _new_customer_login_puzzle()
+    response = render_template(
+        "login.html",
+        captcha_stage=captcha_stage,
+        puzzle_id=puzzle.get("id", "") if captcha_stage else "",
+        login_lock_remaining=_customer_login_lock_remaining(),
+    )
+    return response, status_code
+
+
+def _render_login_puzzle_image(puzzle, image_type):
+    if not isinstance(puzzle, dict):
+        return Response(status=404)
+
+    image = Image.new("RGBA", (LOGIN_PUZZLE_WIDTH, LOGIN_PUZZLE_HEIGHT))
+    draw = ImageDraw.Draw(image)
+    for y in range(LOGIN_PUZZLE_HEIGHT):
+        draw.line(
+            (0, y, LOGIN_PUZZLE_WIDTH, y),
+            fill=(28 + y // 5, 65 + y // 4, 105 + y // 3, 255),
+        )
+
+    pattern = random.Random(puzzle["seed"])
+    for _ in range(32):
+        x = pattern.randrange(LOGIN_PUZZLE_WIDTH)
+        y = pattern.randrange(LOGIN_PUZZLE_HEIGHT)
+        radius = pattern.randrange(8, 28)
+        color = (
+            pattern.randrange(80, 240),
+            pattern.randrange(100, 240),
+            pattern.randrange(120, 255),
+            pattern.randrange(65, 155),
+        )
+        if pattern.randrange(2):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
+        else:
+            draw.line((x, y, x + radius * 2, y + radius), fill=color, width=3)
+
+    for x in range(12, LOGIN_PUZZLE_WIDTH, 24):
+        for y in range(12, LOGIN_PUZZLE_HEIGHT, 24):
+            draw.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(255, 255, 255, 100))
+
+    piece_mask = Image.new("L", (LOGIN_PUZZLE_PIECE_SIZE, LOGIN_PUZZLE_PIECE_SIZE))
+    mask_draw = ImageDraw.Draw(piece_mask)
+    mask_draw.rectangle((0, 10, 41, 51), fill=255)
+    mask_draw.ellipse((9, 0, 33, 24), fill=255)
+    mask_draw.ellipse((30, 20, 51, 41), fill=255)
+
+    target_x = LOGIN_PUZZLE_START_X + puzzle["target"]
+    if image_type == "piece":
+        piece = image.crop((
+            target_x,
+            LOGIN_PUZZLE_TOP,
+            target_x + LOGIN_PUZZLE_PIECE_SIZE,
+            LOGIN_PUZZLE_TOP + LOGIN_PUZZLE_PIECE_SIZE,
+        ))
+        piece.putalpha(piece_mask)
+        result = piece
+    elif image_type == "background":
+        hole = Image.new("RGBA", (LOGIN_PUZZLE_WIDTH, LOGIN_PUZZLE_HEIGHT), (10, 24, 40, 0))
+        hole_mask = Image.new("L", hole.size)
+        hole_mask.paste(
+            piece_mask,
+            (target_x, LOGIN_PUZZLE_TOP),
+        )
+        hole.putalpha(hole_mask.point(lambda alpha: alpha * 3 // 4))
+        image = Image.alpha_composite(image, hole)
+
+        expanded_mask = piece_mask.filter(ImageFilter.MaxFilter(5))
+        outline_mask = ImageChops.subtract(expanded_mask, piece_mask)
+        outline = Image.new("RGBA", piece_mask.size, (255, 255, 255, 220))
+        outline.putalpha(outline_mask)
+        image.alpha_composite(outline, (target_x, LOGIN_PUZZLE_TOP))
+        result = image
+    else:
+        return Response(status=404)
+
+    buffer = io.BytesIO()
+    result.save(buffer, format="PNG")
+    return Response(
+        buffer.getvalue(),
+        mimetype="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.route("/login/puzzle/<image_type>.png", methods=["GET"])
+def customer_login_puzzle_image(image_type):
+    return _render_login_puzzle_image(_load_customer_login_puzzle(), image_type)
 
 
 @app.route("/proveedores")
@@ -545,8 +1290,9 @@ def provider_login():
                 _db_query("UPDATE proveedores SET password_hash = %s WHERE id_proveedor = %s", (generate_password_hash(password), provider["id_proveedor"]), commit=True)
             session.clear()
             session.update({"loggedin": True, "role": "provider", "id_proveedor": provider["id_proveedor"], "nombre_proveedor": provider["razon_social"]})
+            session["_last_activity"] = datetime.now(timezone.utc).timestamp()
             return redirect(safe_next("provider_dashboard"))
-        flash("Credenciales incorrectas o cuenta pendiente de autorización administrativa.", "error")
+        flash("Credenciales incorrectas o cuenta pendiente de autorización.", "error")
     return render_template("provider_login.html")
 
 
@@ -1247,40 +1993,6 @@ def _chatbot_role_response(message, role, history, favorite_ids=()):
     if role == "provider":
         return _chatbot_provider_response(message, history)
 
-    if role == "admin" and any(word in normalized for word in ("resumen", "estadistica", "ventas", "pendiente", "dashboard")):
-        summary = {
-            "products": _db_query("SELECT COUNT(*) AS value FROM productos WHERE activo=TRUE", fetch_one=True)["value"],
-            "providers": _db_query("SELECT COUNT(*) AS value FROM proveedores", fetch_one=True)["value"],
-            "pending": _db_query("SELECT COUNT(*) AS value FROM productos_proveedor WHERE estado='pendiente'", fetch_one=True)["value"],
-            "sales": _db_query("SELECT COUNT(*) AS value FROM pedidos WHERE estado <> 'cancelado'", fetch_one=True)["value"],
-        }
-        return (
-            "Resumen administrativo actual:\n"
-            f"• Modelos activos: {summary['products']}\n"
-            f"• Proveedores registrados: {summary['providers']}\n"
-            f"• Propuestas pendientes: {summary['pending']}\n"
-            f"• Pedidos no cancelados: {summary['sales']}"
-        )
-    if role == "admin" and any(word in normalized for word in ("proveedores", "directorio", "contacto del proveedor")):
-        providers = _db_query(
-            """SELECT razon_social, contacto, correo, telefono, localidad
-               FROM proveedores ORDER BY razon_social LIMIT 8""",
-            fetch_all=True,
-        )
-        if not providers:
-            return "No hay proveedores registrados en el directorio por el momento."
-        entries = []
-        for provider in providers:
-            details = [
-                provider["razon_social"],
-                provider.get("contacto") or "Contacto no indicado",
-                provider.get("correo") or "Sin correo",
-            ]
-            if provider.get("telefono"):
-                details.append(provider["telefono"])
-            entries.append("• " + " · ".join(details))
-        return "Directorio interno de proveedores:\n" + "\n".join(entries)
-
     intents = _chatbot_classify_intents(message)
     if (
         re.fullmatch(r"\s*\d{1,2}(?:[.,]\d{1,2})?\s*", normalized)
@@ -1297,7 +2009,7 @@ def _chatbot_role_response(message, role, history, favorite_ids=()):
     ]
 
     if "cart" in intents:
-        if role in {"provider", "admin"}:
+        if role == "provider":
             responses.append(
                 f"Para consultar tu carrito, inicia sesión como cliente: "
                 f"{url_for('login', next=url_for('carrito'))}"
@@ -1430,9 +2142,6 @@ def _chatbot_role_response(message, role, history, favorite_ids=()):
     if "farewell" in intents:
         responses.append("¡Hasta luego! Gracias por visitar Sneaker Point.")
 
-    if role == "admin" and any(intent in intents for intent in ("contact",)):
-        responses.append("El directorio de proveedores es una consulta exclusiva del panel de administración.")
-
     if not responses:
         if (
             not message.strip()
@@ -1483,7 +2192,7 @@ def chatbot_message():
     favorite_ids = list(dict.fromkeys(str(int(favorite_id)) for favorite_id in raw_favorite_ids))
 
     role = session.get("role", "guest") if session.get("loggedin") else "guest"
-    if role not in {"guest", "customer", "provider", "admin"}:
+    if role not in {"guest", "customer", "provider"}:
         role = "guest"
 
     if role == "provider":
@@ -1497,7 +2206,7 @@ def chatbot_message():
             return jsonify(error="No puedo verificar el acceso en este momento. Inténtalo de nuevo."), 503
         if not account or not account["activo"]:
             session.clear()
-            return jsonify(error="Tu acceso de proveedor está inactivo. Inicia sesión o contacta al equipo administrador."), 403
+            return jsonify(error="Tu acceso de proveedor está inactivo. Inicia sesión o contacta al equipo de soporte."), 403
 
     try:
         reply = _chatbot_role_response(message, role, history, favorite_ids)
@@ -1509,6 +2218,7 @@ def chatbot_message():
 
 @app.route("/add_cart", methods=["POST"])
 def add_cart():
+    wants_json = request.accept_mimetypes.best == "application/json"
     try:
         product_id = int(request.form.get("id_producto", ""))
         quantity = int(request.form.get("cantidad", "1"))
@@ -1520,6 +2230,8 @@ def add_cart():
             (product_id,), fetch_one=True,
         )
         if not product:
+            if wants_json:
+                return jsonify({"error": "Este modelo ya no está disponible."}), 404
             flash("Este modelo ya no está disponible.", "error")
             return redirect(url_for("index"))
         if size not in _shoe_size_options(_is_child_shoe(product)):
@@ -1532,15 +2244,24 @@ def add_cart():
             if cart_key.split("_", 1)[0] == str(product_id)
         )
         if existing_quantity + quantity > product["stock"]:
+            if wants_json:
+                return jsonify({"error": f"No hay existencias suficientes de {product['nombre']}."}), 409
             flash(f"No hay existencias suficientes de {product['nombre']}.", "error")
             return redirect(url_for("index"))
     except (TypeError, ValueError):
+        if wants_json:
+            return jsonify({"error": "Selecciona una talla y cantidad válidas."}), 400
         flash("Selecciona una talla y cantidad válidas.", "error")
         return redirect(url_for("index"))
     except Exception:
+        if wants_json:
+            logging.exception("Could not add product to cart")
+            return jsonify({"error": "No pudimos agregar el modelo al carrito."}), 500
         flash("No pudimos agregar el modelo al carrito.", "error")
         return redirect(url_for("index"))
     if not session.get("loggedin") or session.get("role") != "customer":
+        if wants_json:
+            return jsonify({"error": "Inicia sesión para agregar productos al carrito."}), 401
         pending_items = session.get("pending_items", {})
         key = f"{product_id}_{size}"
         pending_items[key] = int(pending_items.get(key, 0)) + quantity
@@ -1550,8 +2271,69 @@ def add_cart():
     key = f"{product_id}_{size}"
     cart[key] = int(cart.get(key, 0)) + quantity
     session.modified = True
+    if wants_json:
+        return jsonify({"message": "Tenis agregado al carrito."}), 200
     flash("Tenis agregado al carrito.", "success")
     return redirect(url_for("index"))
+
+
+@app.route("/cart/contents")
+@customer_required
+def cart_contents():
+    try:
+        items, total = _cart_details()
+    except Exception:
+        logging.exception("Could not load cart drawer contents")
+        return jsonify({"error": "No fue posible cargar el carrito."}), 500
+    return jsonify(_cart_api_payload(items, total))
+
+
+@app.route("/cart/update", methods=["POST"])
+@customer_required
+def update_cart_quantity():
+    data = request.get_json(silent=True) or request.form
+    cart_key = str(data.get("cart_key", "")).strip()
+    try:
+        quantity = int(data.get("quantity", ""))
+        product_id_text, _size = cart_key.split("_", 1)
+        product_id = int(product_id_text)
+        if quantity < 0 or cart_key not in session.get("cart", {}):
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"error": "El producto o la cantidad no son válidos."}), 400
+
+    cart = session["cart"]
+    previous_cart = cart.copy()
+    if quantity == 0:
+        cart.pop(cart_key)
+    else:
+        try:
+            product = _db_query(
+                "SELECT stock FROM productos WHERE id_producto = %s AND activo = TRUE",
+                (product_id,), fetch_one=True,
+            )
+        except Exception:
+            logging.exception("Could not verify product stock for cart update")
+            return jsonify({"error": "No fue posible actualizar la cantidad."}), 500
+        if not product:
+            return jsonify({"error": "Este modelo ya no está disponible."}), 409
+        other_sizes_quantity = sum(
+            int(cart_quantity)
+            for other_key, cart_quantity in cart.items()
+            if other_key != cart_key and other_key.split("_", 1)[0] == product_id_text
+        )
+        if other_sizes_quantity + quantity > product["stock"]:
+            return jsonify({"error": "La cantidad supera las existencias disponibles."}), 409
+        cart[cart_key] = quantity
+    session.modified = True
+    try:
+        items, total = _cart_details()
+    except Exception:
+        session["cart"] = previous_cart
+        session.modified = True
+        logging.exception("Could not refresh cart after quantity update")
+        return jsonify({"error": "No fue posible actualizar el carrito."}), 500
+    return jsonify(_cart_api_payload(items, total))
 
 
 @app.route("/carrito")
@@ -1573,6 +2355,57 @@ def eliminar(cart_key):
     return redirect(url_for("carrito"))
 
 
+@app.route("/checkout/totp/activar", methods=["POST"])
+@customer_required
+def checkout_totp_activar():
+    code = request.form.get("codigo_totp") or (request.get_json(silent=True) or {}).get("codigo_totp")
+    customer = _db_query(
+        "SELECT totp_secret, totp_enabled FROM clientes WHERE id_clientes=%s",
+        (session["id_cliente"],),
+        fetch_one=True,
+    )
+    if not customer:
+        return jsonify({"error": "No se encontró la cuenta del cliente."}), 404
+    if customer["totp_enabled"]:
+        return jsonify({"error": "La app autenticadora ya está vinculada."}), 409
+    if not customer["totp_secret"]:
+        return jsonify({"error": "No hay una configuración TOTP pendiente. Recarga el checkout."}), 400
+
+    secret = _decrypt_totp_secret(customer["totp_secret"])
+    if not _verify_totp(secret, code):
+        return jsonify({"error": "Código incorrecto o expirado. Revisa tu app e inténtalo de nuevo."}), 400
+
+    _db_query(
+        "UPDATE clientes SET totp_enabled=TRUE WHERE id_clientes=%s AND totp_enabled=FALSE",
+        (session["id_cliente"],),
+        commit=True,
+    )
+    session.pop("checkout_totp_verified", None)
+    session.modified = True
+    return jsonify({"enabled": True, "message": "App autenticadora vinculada."}), 200
+
+
+@app.route("/checkout/confirmar-totp", methods=["POST"])
+@customer_required
+def checkout_confirmar_totp():
+    session.pop("checkout_totp_verified", None)
+    code = request.form.get("codigo_totp") or (request.get_json(silent=True) or {}).get("codigo_totp")
+    customer = _db_query(
+        "SELECT totp_secret, totp_enabled FROM clientes WHERE id_clientes=%s",
+        (session["id_cliente"],),
+        fetch_one=True,
+    )
+    if not customer or not customer["totp_enabled"] or not customer["totp_secret"]:
+        return jsonify({"error": "Vincula primero tu app autenticadora."}), 403
+    secret = _decrypt_totp_secret(customer["totp_secret"])
+    if not _verify_totp(secret, code):
+        return jsonify({"error": "Código TOTP incorrecto o expirado."}), 400
+
+    session["checkout_totp_verified"] = True
+    session.modified = True
+    return jsonify({"verified": True, "message": "Código TOTP validado."}), 200
+
+
 @app.route("/comprar", methods=["GET", "POST"])
 @customer_required
 def comprar():
@@ -1589,15 +2422,49 @@ def comprar():
                 "SELECT nombre, apellido, correo, telefono FROM clientes WHERE id_clientes=%s",
                 (session["id_cliente"],), fetch_one=True,
             )
-        except Exception:
-            customer = None
-        return render_template("compra.html", items=items, customer=customer, total=subtotal)
+            if customer:
+                customer = dict(customer)
+                normalized_phone = _save_normalized_customer_phone(
+                    session["id_cliente"], customer["telefono"],
+                )
+                if normalized_phone:
+                    customer["telefono"] = normalized_phone
+                totp_setup = _totp_setup_for_customer(
+                    session["id_cliente"], customer["correo"],
+                )
+            else:
+                totp_setup = None
+        except Exception as error:
+            logging.exception("Could not load checkout customer or TOTP setup")
+            if _is_missing_totp_schema_column(error):
+                flash(
+                    "Falta aplicar la migración TOTP de la base de datos. Ejecuta schema.sql y reinicia el servidor.",
+                    "error",
+                )
+            else:
+                flash("No se pudo cargar la configuración de seguridad del checkout.", "error")
+            return redirect(url_for("carrito"))
+        if not customer:
+            flash("No se encontró la cuenta del cliente.", "error")
+            return redirect(url_for("carrito"))
+        session.pop("checkout_totp_verified", None)
+        return render_template(
+            "compra.html",
+            items=items,
+            customer=customer,
+            total=subtotal,
+            totp_setup=totp_setup,
+            totp_enabled=bool(totp_setup and totp_setup["enabled"]),
+        )
+    if not session.get("checkout_totp_verified"):
+        flash("Confirma tu compra con el código de tu app autenticadora.", "error")
+        return redirect(url_for("comprar"))
 
     fields = {
         "nombre": request.form.get("nombre", "").strip(),
         "apellido": request.form.get("apellido", "").strip(),
         "correo": request.form.get("correo", "").strip(),
-        "telefono": request.form.get("telefono", "").strip(),
+        "telefono": _normalize_mx_phone(request.form.get("telefono", "")) or "",
         "calle": request.form.get("calle", "").strip(),
         "numero_exterior": request.form.get("num_ext", "").strip(),
         "numero_interior": request.form.get("num_int", "").strip(),
@@ -1606,7 +2473,14 @@ def comprar():
     }
     if not all([fields["nombre"], fields["apellido"], fields["correo"], fields["telefono"], fields["calle"], fields["numero_exterior"], fields["codigo_postal"]]) or fields["metodo_pago"] not in {"Transferencia", "Efectivo"}:
         flash("Completa los datos de entrega y selecciona un método de pago.", "error")
-        return render_template("compra.html", items=items, total=subtotal)
+        return render_template(
+            "compra.html",
+            items=items,
+            customer=fields,
+            total=subtotal,
+            totp_setup=None,
+            totp_enabled=True,
+        )
 
     conn = None
     cur = None
@@ -1657,6 +2531,7 @@ def comprar():
             conn.close()
 
     session.pop("cart", None)
+    session.pop("checkout_totp_verified", None)
     flash(f"Pedido #{order_id} recibido. Gracias por tu compra.", "success")
     return redirect(url_for("mis_pedidos"))
 
@@ -1697,6 +2572,12 @@ def _mp_checkout_url(preference):
 def pago_mp_crear():
     if not mp_sdk:
         return jsonify({"error": "Mercado Pago no está configurado. Agrega MERCADOPAGO_ACCESS_TOKEN a .env."}), 503
+    if not MP_BASE_URL:
+        return jsonify({
+            "error": "Mercado Pago no puede regresar a la tienda. Configura MERCADOPAGO_BASE_URL con el dominio HTTPS público.",
+        }), 503
+    if not session.get("checkout_totp_verified"):
+        return jsonify({"error": "Confirma tu compra con tu app autenticadora antes de pagar."}), 403
 
     try:
         items, total = _cart_details()
@@ -1771,6 +2652,7 @@ def pago_mp_crear():
             conn.close()
 
     preference_data = _mp_preference_data(items, total, order_id)
+    session.pop("checkout_totp_verified", None)
     try:
         preference_response = mp_sdk.preference().create(preference_data)
     except Exception:
@@ -1802,6 +2684,14 @@ def pago_mp_crear():
             message = f"{message} {detail}"
         _update_order_payment_status(order_id, None, "rejected")
         return jsonify({"error": message}), 502
+
+    pending_orders = dict(session.get("mp_pending_order_carts", {}))
+    pending_orders[str(order_id)] = {
+        str(cart_key): int(quantity)
+        for cart_key, quantity in session.get("cart", {}).items()
+    }
+    session["mp_pending_order_carts"] = pending_orders
+    session.modified = True
 
     return jsonify({
         "init_point": checkout_url,
@@ -1835,6 +2725,9 @@ def _update_order_payment_status(order_id, payment_id, status, customer_id=None,
         if not order:
             return False, "Pedido no encontrado"
         if order["estado"] == "pagado":
+            conn.commit()
+            if customer_id is not None:
+                _remove_mp_order_from_cart(order_id)
             return True, "El pedido ya fue pagado"
         if status == "approved":
             try:
@@ -1849,7 +2742,7 @@ def _update_order_payment_status(order_id, payment_id, status, customer_id=None,
             _execute(cur, "UPDATE ventas SET referencia_pago = %s WHERE id_pedido = %s", (str(payment_id), order_id))
             conn.commit()
             if customer_id is not None:
-                session.pop("cart", None)
+                _remove_mp_order_from_cart(order_id)
             return True, "Pago confirmado"
         if status in {"pending", "in_process"} and order["estado"] != "cancelado":
             conn.commit()
@@ -1891,7 +2784,7 @@ def pago_mp_exito():
         else:
             flash(f"Pago recibido pero hubo un problema: {message}", "warning")
     else:
-        flash("No se pudo verificar el pago. Contacta al administrador.", "warning")
+        flash("No se pudo verificar el pago. Contacta al soporte de la tienda.", "warning")
     return redirect(url_for("mis_pedidos"))
 
 
@@ -2007,321 +2900,6 @@ def mis_pedidos():
     return render_template("mis_pedidos.html", pedidos=pedidos)
 
 
-@app.route("/admin/dashboard")
-@admin_required
-def admin_dashboard():
-    try:
-        summary = {
-            "products": _db_query("SELECT COUNT(*) AS value FROM productos WHERE activo=TRUE", fetch_one=True)["value"],
-            "providers": _db_query("SELECT COUNT(*) AS value FROM proveedores", fetch_one=True)["value"],
-            "active_providers": _db_query("SELECT COUNT(*) AS value FROM proveedores WHERE activo=TRUE", fetch_one=True)["value"],
-            "pending": _db_query("SELECT COUNT(*) AS value FROM productos_proveedor WHERE estado = 'pendiente'", fetch_one=True)["value"],
-            "sales": _db_query("SELECT COALESCE(SUM(total), 0) AS value FROM pedidos WHERE estado <> 'cancelado'", fetch_one=True)["value"],
-        }
-        proposals = _db_query(
-            """SELECT pp.*, pr.razon_social FROM productos_proveedor pp
-               JOIN proveedores pr ON pr.id_proveedor = pp.id_proveedor
-               WHERE pp.estado = 'pendiente' ORDER BY pp.fecha_creacion DESC""",
-            fetch_all=True,
-        )
-        recent_orders = _db_query(
-                """SELECT pe.id_pedido, pe.total, pe.estado, pe.fecha_creacion, pe.nombre, pe.apellido
-                    FROM pedidos pe
-               ORDER BY pe.fecha_creacion DESC LIMIT 8""", fetch_all=True,
-        )
-        providers = _db_query(
-            """SELECT pr.id_proveedor, pr.razon_social, pr.contacto, pr.correo,
-                      pr.telefono, pr.localidad, pr.activo,
-                      STRING_AGG(pp.nombre, ', ' ORDER BY pp.nombre) AS modelos
-               FROM proveedores pr
-               LEFT JOIN (SELECT DISTINCT id_proveedor, nombre FROM productos_proveedor) pp
-                   ON pp.id_proveedor=pr.id_proveedor
-               GROUP BY pr.id_proveedor, pr.razon_social, pr.contacto, pr.correo,
-                        pr.telefono, pr.localidad, pr.activo
-               ORDER BY pr.razon_social LIMIT 8""",
-            fetch_all=True,
-        )
-    except Exception:
-        summary = {"products": 0, "providers": 0, "active_providers": 0, "pending": 0, "sales": 0}
-        proposals, recent_orders, providers = [], [], []
-    return render_template("admin_dashboard.html", summary=summary, proposals=proposals, recent_orders=recent_orders, providers=providers)
-
-
-@app.route("/admin/productos")
-@admin_required
-def admin_productos():
-    try:
-        productos = _db_query("SELECT * FROM productos WHERE activo=TRUE ORDER BY nombre", fetch_all=True)
-    except Exception:
-        productos = []
-    return render_template("admin_productos.html", productos=productos, estilos=PRODUCT_STYLES)
-
-
-@app.route("/admin/productos/nuevo", methods=["POST"])
-@admin_required
-def admin_producto_nuevo():
-    values = _product_form_values()
-    if not values:
-        return redirect(url_for("admin_productos"))
-    try:
-        _db_query(
-            """INSERT INTO productos (nombre, marca, estilo, descripcion, precio, stock, color, talla, imagen_url, activo)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)""", values, commit=True,
-        )
-        flash("Producto publicado en el catálogo.", "success")
-    except Exception:
-        flash("No se pudo crear el producto.", "error")
-    return redirect(url_for("admin_productos"))
-
-
-def _product_form_values():
-    nombre = request.form.get("nombre", "").strip()
-    marca = request.form.get("marca", "").strip()
-    estilo = request.form.get("estilo", "").strip()
-    descripcion = request.form.get("descripcion", "").strip()
-    color = request.form.get("color", "").strip()
-    talla = request.form.get("talla", "").strip()
-    imagen_url = request.form.get("imagen_url", "").strip()
-    try:
-        precio = float(request.form.get("precio", ""))
-        stock = int(request.form.get("stock", ""))
-        if (
-            not nombre
-            or not marca
-            or estilo not in PRODUCT_STYLES
-            or not math.isfinite(precio)
-            or precio < 0
-            or stock < 0
-        ):
-            raise ValueError
-        return (nombre, marca, estilo, descripcion, precio, stock, color, talla, imagen_url)
-    except (TypeError, ValueError):
-        flash("Verifica nombre, marca, estilo, precio y existencias.", "error")
-        return None
-
-
-@app.route("/admin/productos/<int:product_id>/editar", methods=["POST"])
-@admin_required
-def admin_producto_editar(product_id):
-    values = _product_form_values()
-    if values:
-        try:
-            _db_query(
-                """UPDATE productos SET nombre=%s, marca=%s, estilo=%s, descripcion=%s, precio=%s, stock=%s,
-                   color=%s, talla=%s, imagen_url=%s WHERE id_producto=%s""",
-                values + (product_id,), commit=True,
-            )
-            flash("Producto actualizado.", "success")
-        except Exception:
-            flash("No se pudo actualizar el producto.", "error")
-    return redirect(url_for("admin_productos"))
-
-
-@app.route("/admin/productos/<int:product_id>/eliminar", methods=["POST"])
-@admin_required
-def admin_producto_eliminar(product_id):
-    try:
-        _db_query("UPDATE productos SET activo=FALSE WHERE id_producto=%s", (product_id,), commit=True)
-        flash("Producto retirado del catálogo.", "success")
-    except Exception:
-        flash("No se pudo retirar el producto.", "error")
-    return redirect(url_for("admin_productos"))
-
-
-@app.route("/admin/propuestas/<int:proposal_id>/publicar", methods=["POST"])
-@admin_required
-def admin_publicar_propuesta(proposal_id):
-    conn = None
-    cur = None
-    try:
-        conn = get_conn()
-        cur = _cursor(conn)
-        _execute(cur, "SELECT * FROM productos_proveedor WHERE id_producto_proveedor=%s AND estado='pendiente' FOR UPDATE", (proposal_id,))
-        proposal = _fetchone(cur)
-        if not proposal:
-            flash("La propuesta ya no está pendiente.", "warning")
-            return redirect(url_for("admin_dashboard"))
-        _execute(cur,
-            """UPDATE productos SET nombre=%s, marca=%s, descripcion=%s, precio=%s, stock=%s,
-               color=%s, talla=%s, imagen_url=%s, activo=TRUE
-               WHERE producto_proveedor_id=%s""",
-            (proposal["nombre"], proposal["marca"], proposal["descripcion"], proposal["precio"], proposal["stock"], proposal["color"], proposal["talla"], proposal["imagen_url"], proposal_id),
-        )
-        if cur.rowcount == 0:
-            _execute(cur,
-                """INSERT INTO productos (nombre, marca, descripcion, precio, stock, color, talla, imagen_url, activo, producto_proveedor_id)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)""",
-                (proposal["nombre"], proposal["marca"], proposal["descripcion"], proposal["precio"], proposal["stock"], proposal["color"], proposal["talla"], proposal["imagen_url"], proposal_id),
-            )
-        _execute(cur, "UPDATE productos_proveedor SET estado='publicado' WHERE id_producto_proveedor=%s", (proposal_id,))
-        conn.commit()
-        flash("Producto del proveedor agregado al catálogo público.", "success")
-    except Exception:
-        if conn:
-            conn.rollback()
-        logging.exception("Could not publish provider product")
-        flash("No se pudo publicar la propuesta.", "error")
-    finally:
-        if cur:
-            cur.close()
-        if conn:
-            conn.close()
-    return redirect(url_for("admin_dashboard"))
-
-
-@app.route("/admin/propuestas/<int:proposal_id>/rechazar", methods=["POST"])
-@admin_required
-def admin_rechazar_propuesta(proposal_id):
-    try:
-        _db_query("UPDATE productos_proveedor SET estado='rechazado' WHERE id_producto_proveedor=%s AND estado='pendiente'", (proposal_id,), commit=True)
-        flash("Propuesta rechazada.", "info")
-    except Exception:
-        flash("No se pudo actualizar la propuesta.", "error")
-    return redirect(url_for("admin_dashboard"))
-
-
-@app.route("/admin/proveedores", methods=["GET", "POST"])
-@admin_required
-def admin_proveedores():
-    if request.method == "POST":
-        password = request.form.get("contraseña", "")
-        values = (
-            request.form.get("razon_social", "").strip(), request.form.get("contacto", "").strip(),
-            request.form.get("correo", "").strip().lower(), request.form.get("telefono", "").strip(),
-            request.form.get("localidad", "").strip(),
-        )
-        if not values[0] or not values[2] or not is_valid_password(password):
-            flash("Nombre y correo son obligatorios. La contraseña debe tener entre 8 y 20 caracteres e incluir mayúscula, minúscula, número y símbolo.", "error")
-        else:
-            try:
-                _db_query(
-                          """INSERT INTO proveedores
-                              (razon_social, contacto, correo, telefono, localidad, password_hash, activo)
-                              VALUES (%s, %s, %s, %s, %s, %s, TRUE)""",
-                          values + (generate_password_hash(password),), commit=True,
-                )
-                flash("Proveedor agregado.", "success")
-            except Exception:
-                flash("No se pudo agregar el proveedor.", "error")
-        return redirect(url_for("admin_proveedores"))
-    try:
-        proveedores = _db_query(
-            """SELECT pr.*,
-                      (SELECT COUNT(*) FROM productos_proveedor pp
-                       WHERE pp.id_proveedor=pr.id_proveedor) AS total_productos
-               FROM proveedores pr ORDER BY pr.razon_social""", fetch_all=True,
-        )
-    except Exception:
-        proveedores = []
-    return render_template("admin_proveedores.html", proveedores=proveedores)
-
-
-@app.route("/admin/proveedores/<int:provider_id>/editar", methods=["POST"])
-@admin_required
-def admin_proveedor_editar(provider_id):
-    password = request.form.get("contraseña", "")
-    if password and not is_valid_password(password):
-        flash("La contraseña debe tener entre 8 y 20 caracteres e incluir mayúscula, minúscula, número y símbolo.", "error")
-        return redirect(url_for("admin_proveedores"))
-    values = (
-        request.form.get("razon_social", "").strip(), request.form.get("contacto", "").strip(),
-        request.form.get("correo", "").strip().lower(), request.form.get("telefono", "").strip(),
-        request.form.get("localidad", "").strip(),
-        generate_password_hash(password) if password else None,
-        provider_id,
-    )
-    try:
-        _db_query("""UPDATE proveedores SET razon_social=%s, contacto=%s, correo=%s, telefono=%s,
-                   localidad=%s, password_hash=COALESCE(%s, password_hash)
-                   WHERE id_proveedor=%s""", values, commit=True)
-        flash("Datos del proveedor actualizados.", "success")
-    except Exception:
-        flash("No se pudieron guardar los cambios.", "error")
-    return redirect(url_for("admin_proveedores"))
-
-
-@app.route("/admin/proveedores/<int:provider_id>/estado", methods=["POST"])
-@admin_required
-def admin_proveedor_estado(provider_id):
-    active = request.form.get("activo") == "true"
-    try:
-        _db_query("UPDATE proveedores SET activo=%s WHERE id_proveedor=%s", (active, provider_id), commit=True)
-        flash("Acceso del proveedor actualizado.", "success")
-    except Exception:
-        flash("No se pudo actualizar el acceso.", "error")
-    return redirect(url_for("admin_proveedores"))
-
-
-@app.route("/admin/proveedores/<int:provider_id>/eliminar", methods=["POST"])
-@admin_required
-def admin_proveedor_eliminar(provider_id):
-    try:
-        _db_query("DELETE FROM proveedores WHERE id_proveedor=%s", (provider_id,), commit=True)
-        flash("Proveedor eliminado del directorio.", "success")
-    except Exception:
-        flash("No se pudo eliminar el proveedor.", "error")
-    return redirect(url_for("admin_proveedores"))
-
-
-@app.route("/admin/ventas")
-@admin_required
-def admin_ventas():
-    try:
-        pedidos = _db_query(
-            """SELECT pe.id_pedido, pe.total, pe.estado, pe.metodo_pago, pe.fecha_creacion,
-                      c.nombre, c.apellido, c.correo
-               FROM pedidos pe JOIN clientes c ON c.id_clientes=pe.id_clientes
-               ORDER BY pe.fecha_creacion DESC""", fetch_all=True,
-        )
-        for pedido in pedidos:
-            pedido["items"] = _db_query(
-                """SELECT p.nombre, p.marca, v.cantidad, v.talla, v.total FROM ventas v
-                   JOIN productos p ON p.id_producto=v.id_producto WHERE v.id_pedido=%s""",
-                (pedido["id_pedido"],), fetch_all=True,
-            )
-    except Exception:
-        pedidos = []
-    return render_template("admin_sales.html", pedidos=pedidos)
-
-
-@app.route("/admin/ventas/<int:order_id>/estado", methods=["POST"])
-@admin_required
-def admin_estado_venta(order_id):
-    state = request.form.get("estado", "")
-    valid_states = {"pendiente", "pagado", "preparando", "enviado", "completado", "cancelado"}
-    if state not in valid_states:
-        flash("Estado de pedido inválido.", "error")
-        return redirect(url_for("admin_ventas"))
-    conn = None
-    cur = None
-    try:
-        conn = get_conn()
-        cur = _cursor(conn)
-        _execute(cur, "SELECT estado FROM pedidos WHERE id_pedido=%s FOR UPDATE", (order_id,))
-        order = _fetchone(cur)
-        if not order:
-            flash("No se encontró el pedido.", "error")
-            return redirect(url_for("admin_ventas"))
-        if order["estado"] == "cancelado" and state != "cancelado":
-            flash("Un pedido cancelado no se puede reactivar.", "warning")
-            return redirect(url_for("admin_ventas"))
-        if state == "cancelado" and order["estado"] != "cancelado":
-            _restore_order_stock(cur, order_id)
-        _execute(cur, "UPDATE pedidos SET estado=%s WHERE id_pedido=%s", (state, order_id))
-        conn.commit()
-        flash("Estado de la venta actualizado.", "success")
-    except Exception:
-        if conn:
-            conn.rollback()
-        flash("No se pudo actualizar el estado.", "error")
-    finally:
-        if cur:
-            cur.close()
-        if conn:
-            conn.close()
-    return redirect(url_for("admin_ventas"))
-
-
 @app.route("/proveedor")
 @provider_required
 def provider_dashboard():
@@ -2347,7 +2925,7 @@ def provider_product_create():
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pendiente')""",
                 (session["id_proveedor"],) + values, commit=True,
             )
-            flash("Producto enviado a revisión administrativa.", "success")
+            flash("Producto enviado a revisión del catálogo.", "success")
         except Exception:
             flash("No se pudo guardar el producto.", "error")
     return redirect(url_for("provider_dashboard"))
@@ -2402,11 +2980,6 @@ def provider_product_delete(product_id):
     except Exception:
         flash("No se pudo eliminar el producto.", "error")
     return redirect(url_for("provider_dashboard"))
-
-
-@app.route("/admin")
-def admin_root():
-    return redirect(url_for("admin_login"))
 
 
 if __name__ == "__main__":

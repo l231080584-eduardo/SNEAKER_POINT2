@@ -8,6 +8,19 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='storefront.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='design-system.css') }}">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <style>
+        .login-puzzle-captcha { margin: 18px 0; }
+        .login-puzzle-captcha p { margin: 0 0 10px; }
+        .login-puzzle-board { position: relative; width: min(100%, 320px); margin: 0 auto; overflow: hidden; }
+        .login-puzzle-background { display: block; width: 100%; height: auto; border-radius: 8px; }
+        .login-puzzle-piece { position: absolute; top: 30.7%; left: 3.125%; width: 16.25%; height: auto; filter: drop-shadow(0 2px 3px #10243a); }
+        .login-puzzle-slider { display: block; width: min(100%, 320px); margin: 14px auto 0; accent-color: #e65d25; cursor: grab; }
+        .login-puzzle-slider:active { cursor: grabbing; }
+        .login-puzzle-hint { display: block; margin-top: 6px; color: #596579; font-size: .9rem; text-align: center; }
+        @media (max-width: 360px) {
+            .login-puzzle-board, .login-puzzle-slider { width: 100%; }
+        }
+    </style>
 </head>
 <body class="auth-body">
     <main class="auth-container auth-container-with-back">
@@ -15,11 +28,8 @@
             <a class="auth-back-link" href="{{ url_for('index') }}" aria-label="Regresar a la página principal" title="Regresar a la página principal">
                 <i class="fas fa-arrow-left" aria-hidden="true"></i>
             </a>
-            <span class="auth-role">Compra segura</span>
+            <span class="auth-role">{% if session.get('pending_login') and request.args.get('otp') == '1' %}Acceso protegido{% else %}Compra segura{% endif %}</span>
         </div>
-        <h1>SNEAKER POINT</h1>
-        <h2>Inicia sesión</h2>
-        <p class="auth-brandline">Entra a tu cuenta para continuar con tu compra o guardar tus favoritos.</p>
         
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
@@ -31,7 +41,102 @@
         {% endif %}
         {% endwith %}
 
-        <form action="{{ url_for('login') }}" method="POST" class="standard-form">
+        {% if session.get('pending_login') and request.args.get('otp') == '1' %}
+        <h1 class="auth-wordmark">SNEAKER POINT</h1>
+        <section class="email-otp-view" aria-labelledby="login-otp-title">
+            <div class="email-otp-mark" aria-hidden="true">
+                <i class="fas fa-envelope"></i>
+                <span><i class="fas fa-check"></i></span>
+            </div>
+            <p class="email-otp-kicker">Verificación de acceso</p>
+            <h2 id="login-otp-title">Confirma tu correo</h2>
+            <p id="login-otp-description" class="email-otp-description">
+                Enviamos un código de 6 dígitos a tu correo electrónico. Introdúcelo para iniciar sesión.
+                <span>El código vence en 5 minutos.</span>
+            </p>
+            <form id="login-otp-form" class="email-otp-form" aria-describedby="login-otp-description login-otp-feedback">
+                <fieldset class="email-otp-fieldset">
+                    <legend>Código de verificación</legend>
+                    <div class="email-otp-digits" role="group" aria-label="Código de verificación de seis dígitos">
+                        {% for digit in range(1, 7) %}
+                        <input
+                            id="login-otp-digit-{{ digit }}"
+                            class="email-otp-digit"
+                            type="text"
+                            inputmode="numeric"
+                            pattern="[0-9]*"
+                            maxlength="{% if digit == 1 %}6{% else %}1{% endif %}"
+                            autocomplete="{% if digit == 1 %}one-time-code{% else %}off{% endif %}"
+                            aria-label="Dígito {{ digit }} de 6"
+                            data-otp-digit
+                            required>
+                        {% endfor %}
+                    </div>
+                </fieldset>
+                <input id="login-otp-code" type="hidden" name="codigo">
+                <button type="submit" class="btn-primary btn-full-width email-otp-submit" disabled>
+                    Verificar y continuar
+                </button>
+                <p id="login-otp-feedback" class="email-otp-feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div class="email-otp-resend">
+                <span>¿No recibiste el código?</span>
+                <button type="button" id="login-otp-resend">Reenviar código</button>
+            </div>
+            <p class="email-otp-security"><i class="fas fa-lock" aria-hidden="true"></i> Tu cuenta está protegida.</p>
+            <div class="email-otp-alternative">
+                <p>¿Te equivocaste de cuenta? <a href="{{ url_for('login') }}">Volver al inicio de sesión</a></p>
+                <p>¿Aún no tienes cuenta? <a href="{{ url_for('registro') }}">Crear una cuenta</a></p>
+            </div>
+        </section>
+        {% else %}
+        <h1>SNEAKER POINT</h1>
+        {% if captcha_stage %}
+        <h2>Verificación adicional</h2>
+        <p class="auth-brandline">Tus credenciales son correctas. Resuelve este CAPTCHA para recibir el código de verificación por correo.</p>
+        <form action="{{ url_for('login', captcha=1) }}" method="POST" class="standard-form">
+            <section class="login-puzzle-captcha" aria-labelledby="login-captcha-title">
+                <p id="login-captcha-title"><strong>Completa el rompecabezas</strong></p>
+                <p>Desliza la pieza hasta completar la imagen.</p>
+                <input type="hidden" name="puzzle_id" value="{{ puzzle_id }}">
+                <input type="hidden" id="login-captcha-position" name="captcha_position" value="">
+                <div class="login-puzzle-board">
+                    <img
+                        id="login-puzzle-background"
+                        class="login-puzzle-background"
+                        src="{{ url_for('customer_login_puzzle_image', image_type='background') }}?challenge={{ puzzle_id }}"
+                        alt="Rompecabezas con un espacio vacío">
+                    <img
+                        id="login-puzzle-piece"
+                        class="login-puzzle-piece"
+                        src="{{ url_for('customer_login_puzzle_image', image_type='piece') }}?challenge={{ puzzle_id }}"
+                        alt=""
+                        aria-hidden="true">
+                </div>
+                <label class="visually-hidden" for="login-puzzle-slider">Realiza el CAPTCHA</label>
+                <input
+                    id="login-puzzle-slider"
+                    class="login-puzzle-slider"
+                    type="range"
+                    min="0"
+                    max="258"
+                    step="1"
+                    value="0"
+                    aria-describedby="login-puzzle-hint">
+                <span id="login-puzzle-hint" class="login-puzzle-hint">Usa el deslizador para mover la pieza.</span>
+            </section>
+            <button type="submit" class="btn-primary btn-full-width">Verificar y enviar código</button>
+        </form>
+        <p class="switch-link"><a href="{{ url_for('login') }}">Volver al inicio de sesión</a></p>
+        {% else %}
+        <h2>Inicia sesión</h2>
+        <p class="auth-brandline">Entra a tu cuenta para continuar con tu compra o guardar tus favoritos.</p>
+        <form
+            action="{{ url_for('login') }}"
+            method="POST"
+            class="standard-form"
+            data-customer-login-form
+            data-lock-remaining="{{ login_lock_remaining }}">
             <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
             <div class="form-group">
                 <label for="correo">Correo Electrónico:</label>
@@ -44,14 +149,185 @@
                     <button class="password-toggle" type="button" data-password-toggle aria-label="Mostrar contraseña" aria-pressed="false" title="Mostrar contraseña"><i class="fas fa-eye-slash" aria-hidden="true"></i></button>
                 </div>
             </div>
-            <button type="submit" class="btn-primary btn-full-width">Entrar</button>
+            <p id="login-lock-status" role="status" aria-live="polite" {% if not login_lock_remaining %}hidden{% endif %}></p>
+            <button type="submit" class="btn-primary btn-full-width" data-login-submit>Entrar</button>
         </form>
         
         <p class="switch-link">
             ¿No tienes cuenta? <a href="{{ url_for('registro') }}">Regístrate</a><br>
             <a href="{{ url_for('provider_login') }}">Acceso proveedor</a><br>
         </p>
+        {% endif %}
+        {% endif %}
     </main>
     <script src="{{ url_for('static', filename='password-toggle.js') }}"></script>
+    {% if captcha_stage %}
+    <script>
+        (() => {
+            const slider = document.getElementById('login-puzzle-slider');
+            const piece = document.getElementById('login-puzzle-piece');
+            const position = document.getElementById('login-captcha-position');
+            const board = document.querySelector('.login-puzzle-board');
+            const updatePiece = () => {
+                const offset = Number(slider.value);
+                piece.style.transform = `translateX(${offset * board.clientWidth / 320}px)`;
+            };
+            slider.addEventListener('input', () => {
+                position.value = slider.value;
+                updatePiece();
+            });
+            window.addEventListener('resize', updatePiece);
+        })();
+    </script>
+    {% endif %}
+    {% if not captcha_stage and not (session.get('pending_login') and request.args.get('otp') == '1') %}
+    <script>
+        (() => {
+            const form = document.querySelector('[data-customer-login-form]');
+            const button = form?.querySelector('[data-login-submit]');
+            const status = document.getElementById('login-lock-status');
+            if (!form || !button || !status) return;
+
+            const remaining = Number(form.dataset.lockRemaining);
+            if (!Number.isFinite(remaining) || remaining <= 0) return;
+
+            const unlockAt = Date.now() + remaining * 1000;
+            let timer;
+            button.disabled = true;
+            const updateCountdown = () => {
+                const seconds = Math.max(0, Math.ceil((unlockAt - Date.now()) / 1000));
+                if (seconds === 0) {
+                    status.hidden = true;
+                    status.textContent = '';
+                    button.disabled = false;
+                    window.clearInterval(timer);
+                    return;
+                }
+                const minutes = Math.floor(seconds / 60);
+                const remainder = String(seconds % 60).padStart(2, '0');
+                status.hidden = false;
+                status.textContent = `Demasiados intentos. Podrás volver a intentarlo en ${minutes}:${remainder}.`;
+            };
+            updateCountdown();
+            timer = window.setInterval(updateCountdown, 250);
+        })();
+    </script>
+    {% endif %}
+    {% if session.get('pending_login') and request.args.get('otp') == '1' %}
+    <script>
+    (() => {
+        const form = document.getElementById('login-otp-form');
+        const resend = document.getElementById('login-otp-resend');
+        const codeInput = document.getElementById('login-otp-code');
+        const digitInputs = Array.from(document.querySelectorAll('[data-otp-digit]'));
+        const feedback = document.getElementById('login-otp-feedback');
+        if (!form) return;
+        const verifyButton = form.querySelector('button[type="submit"]');
+
+        const showFeedback = (message, state = 'error') => {
+            feedback.textContent = message;
+            feedback.dataset.state = state;
+        };
+        const syncCode = () => {
+            codeInput.value = digitInputs.map((input) => input.value).join('');
+            verifyButton.disabled = !/^[0-9]{6}$/.test(codeInput.value);
+            feedback.textContent = '';
+            delete feedback.dataset.state;
+        };
+        const fillDigits = (start, value) => {
+            const digits = value.replace(/\D/g, '').slice(0, digitInputs.length - start);
+            for (let index = start; index < digitInputs.length; index += 1) {
+                digitInputs[index].value = digits[index - start] || '';
+            }
+            syncCode();
+            digitInputs[Math.min(start + Math.max(digits.length, 1) - 1, digitInputs.length - 1)].focus();
+        };
+
+        digitInputs.forEach((input, index) => {
+            input.addEventListener('input', () => {
+                const digits = input.value.replace(/\D/g, '');
+                if (digits.length > 1) {
+                    fillDigits(index, digits);
+                    return;
+                }
+                input.value = digits;
+                syncCode();
+                if (digits && index < digitInputs.length - 1) digitInputs[index + 1].focus();
+            });
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Backspace' && !input.value && index > 0) {
+                    event.preventDefault();
+                    digitInputs[index - 1].value = '';
+                    syncCode();
+                    digitInputs[index - 1].focus();
+                } else if (event.key === 'ArrowLeft' && index > 0) {
+                    event.preventDefault();
+                    digitInputs[index - 1].focus();
+                } else if (event.key === 'ArrowRight' && index < digitInputs.length - 1) {
+                    event.preventDefault();
+                    digitInputs[index + 1].focus();
+                }
+            });
+            input.addEventListener('paste', (event) => {
+                event.preventDefault();
+                fillDigits(index, event.clipboardData?.getData('text') || '');
+            });
+        });
+
+        digitInputs[0].focus();
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            syncCode();
+            if (!/^[0-9]{6}$/.test(codeInput.value)) {
+                showFeedback('Escribe los 6 dígitos del código.');
+                digitInputs[0].focus();
+                return;
+            }
+
+            verifyButton.disabled = true;
+            verifyButton.textContent = 'Verificando…';
+            try {
+                const response = await fetch('/login/verificar-otp', {
+                    method: 'POST',
+                    headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+                    body: JSON.stringify({codigo: codeInput.value})
+                });
+                const data = await response.json();
+                if (!response.ok) {
+                    fillDigits(0, '');
+                    showFeedback(data.error || 'No se pudo verificar el código.');
+                    return;
+                }
+                window.location.href = data.redirect || '/';
+            } catch {
+                showFeedback('No se pudo conectar con el servidor. Inténtalo de nuevo.');
+            } finally {
+                verifyButton.textContent = 'Verificar y continuar';
+                verifyButton.disabled = !/^[0-9]{6}$/.test(codeInput.value);
+            }
+        });
+        resend.addEventListener('click', async () => {
+            resend.disabled = true;
+            resend.textContent = 'Enviando…';
+            try {
+                const response = await fetch('/login/reenviar-otp', {
+                    method: 'POST',
+                    headers: {'Accept': 'application/json'}
+                });
+                const data = await response.json();
+                showFeedback(
+                    response.ok ? (data.message || 'Se envió un código nuevo.') : (data.error || 'No se pudo reenviar el código.'),
+                    response.ok ? 'success' : 'error'
+                );
+            } catch {
+                showFeedback('No se pudo conectar con el servidor. Inténtalo de nuevo.');
+            } finally {
+                resend.disabled = false;
+                resend.textContent = 'Reenviar código';
+            }
+        });
+    })();
+    </script>
+    {% endif %}
 </body>
 </html>

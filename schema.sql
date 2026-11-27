@@ -4,8 +4,28 @@ CREATE TABLE IF NOT EXISTS clientes (
     apellido VARCHAR(120) NOT NULL,
     correo VARCHAR(255) NOT NULL UNIQUE,
     contraseña VARCHAR(255) NOT NULL,
-    telefono VARCHAR(40) NOT NULL
+    telefono VARCHAR(40) NOT NULL,
+    totp_secret VARCHAR(255),
+    totp_enabled BOOLEAN NOT NULL DEFAULT FALSE
 );
+
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS totp_secret VARCHAR(255);
+ALTER TABLE clientes ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS codigos_otp (
+    id BIGSERIAL PRIMARY KEY,
+    usuario_id INTEGER NOT NULL REFERENCES clientes(id_clientes) ON DELETE CASCADE,
+    codigo_hash VARCHAR(64),
+    tipo VARCHAR(20) NOT NULL CHECK (tipo IN ('LOGIN_EMAIL', 'COMPRA_SMS')),
+    expira_en TIMESTAMPTZ NOT NULL,
+    usado BOOLEAN NOT NULL DEFAULT FALSE,
+    intentos INTEGER NOT NULL DEFAULT 0 CHECK (intentos >= 0 AND intentos <= 3)
+);
+
+ALTER TABLE codigos_otp ALTER COLUMN codigo_hash DROP NOT NULL;
+
+CREATE INDEX IF NOT EXISTS codigos_otp_usuario_tipo_idx
+    ON codigos_otp (usuario_id, tipo, expira_en DESC);
 
 CREATE TABLE IF NOT EXISTS productos (
     id_producto SERIAL PRIMARY KEY,

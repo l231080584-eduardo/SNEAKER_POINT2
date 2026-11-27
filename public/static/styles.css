@@ -37,9 +37,9 @@ body {
 .flash-success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
 .flash-warning { background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba; }
 
-/* ================== ENCABEZADO Y UTILIDADES ================== */
+
 .main-header {
-    background-color: #5d3f9f; /* Morado Oscuro */
+    background-color: #5d3f9f; 
     color: white;
     padding: 20px 40px;
     box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
@@ -127,7 +127,7 @@ body {
     line-height: 1;
 }
 
-/* ================== FOOTER ================== */
+
 .main-footer {
     background-color: white;
     border-top: 1px solid #e0e0e0;
@@ -177,7 +177,7 @@ body {
     color: #777;
 }
 
-/* ================== CATÁLOGO Y PRODUCTOS ================== */
+
 
 .catalog-title {
     color: #5d3f9f;
@@ -270,7 +270,7 @@ body {
     margin-top: 15px;
 }
 
-/* ================== BOTONES Y FORMULARIOS GENERALES ================== */
+
 
 .btn-primary {
     background-color: #5d3f9f;
@@ -336,7 +336,7 @@ body {
     border-radius: 5px;
     box-sizing: border-box; 
 }
-        /* Estilos base de tu formulario */
+        
         .form-row {
             display: flex;
             gap: 1rem;
@@ -345,16 +345,16 @@ body {
         .form-row .form-group {
             flex: 1;
         }
-        /* Estilo para ocultar inicialmente los campos de la tarjeta */
+        
         #campos_tarjeta {
-            display: none; /* Empezamos oculto */
+            display: none; 
             border: 1px solid #ccc;
             padding: 15px;
             border-radius: 5px;
             margin-top: 15px;
             background-color: #f9f9f9;
         }
-        /* Estilos adicionales para los botones/links */
+        
         .btn-primary {
             background-color: #007bff;
             color: white;
@@ -368,7 +368,7 @@ body {
             width: 100%;
         }
 
-/* ================== PÁGINAS DE AUTENTICACIÓN (LOGIN/REGISTRO) ================== */
+
 
 .auth-body {
     background-color: #5d3f9f; 
@@ -412,7 +412,7 @@ body {
     text-decoration: underline;
 }
 
-/* ================== CARRITO Y COMPRA ================== */
+
 
 .page-title {
     color: #cb2323; 
@@ -535,10 +535,10 @@ body {
     margin: 0 auto; 
 }
 
-/* ================== TALLAS ================== */
+
 
 .modal {
-    display: none; /* o */
+    display: none; 
     position: fixed; 
     z-index: 1000; 
     left: 0;
@@ -551,7 +551,7 @@ body {
     align-items: center;
 }
 
-/* Contenido del Modal */
+
 .modal-content {
     background-color: #f2f2f2;
     padding: 30px;
@@ -641,12 +641,12 @@ body {
     background-color: #eee;
 }
 
-/* ESTILOS PARA EL SELECTOR DE TALLA Y CANTIDAD */
+
 
 .talla-selector {
     display: flex;
     align-items: center;
-    gap: 10px; /* Espacio entre los elementos del selector */
+    gap: 10px; 
     margin-bottom: 15px;
     padding: 5px 0;
     font-size: 0.95em;
@@ -658,7 +658,7 @@ body {
     color: #444;
 }
 
-/* Estilo general para los campos de entrada/selección */
+
 .talla-selector select,
 .talla-selector input[type="number"] {
     padding: 8px 10px;
@@ -671,25 +671,25 @@ body {
 
 .talla-selector select:focus,
 .talla-selector input[type="number"]:focus {
-    border-color: #22c337; /* Color púrpura de tu título */
+    border-color: #22c337; 
     box-shadow: 0 0 5px rgba(213, 18, 18, 0.3);
     outline: none;
 }
 
-/* Estilo específico para el campo de cantidad */
+
 .talla-selector input[type="number"] {
-    width: 50px; /* Hace el campo de cantidad más pequeño */
+    width: 50px; 
     text-align: center;
-    /* Ajuste para que se vea bien al lado del select */
+    
 }
 
-/* Estilo específico para el selector de talla */
+
 .talla-selector select {
-    width: 120px; /* Asegura un ancho consistente para la selección */
+    width: 120px; 
     cursor: pointer;
 }
 
-/* Estilos para deshabilitar si no hay stock */
+
 .talla-selector select:disabled,
 .talla-selector input[type="number"]:disabled {
     background-color: #f0f0f0;
@@ -697,25 +697,25 @@ body {
     color: #888;
 }
 
-/* Alineación de los botones de acción para que queden abajo */
+
 .product-actions {
     display: flex;
-    flex-direction: column; /* Apila los elementos */
-    gap: 10px; /* Espacio entre el selector y el botón */
-    margin-top: auto; /* Empuja las acciones al final del product-info si es un flex container */
+    flex-direction: column; 
+    gap: 10px; 
+    margin-top: auto; 
     padding-top: 10px;
     border-top: 1px solid #eee;
 }
 
 .product-actions .btn-primary,
 .product-actions .btn-secondary {
-    width: 100%; /* Botones de ancho completo */
+    width: 100%; 
     padding: 10px;
     font-weight: bold;
     text-transform: uppercase;
 }
 
-/* Añade este estilo a tu archivo CSS */
+
 
 .color-selector {
     display: flex;
@@ -738,7 +738,7 @@ body {
     font-size: 0.9em;
     transition: border-color 0.3s, box-shadow 0.3s;
     background-color: #fff;
-    flex-grow: 1; /* Permite que ocupe el espacio restante */
+    flex-grow: 1; 
 }
 
 html, body {
@@ -751,7 +751,7 @@ html, body {
     border-radius: 20px !important;
 }
 
-/* Estilo para los detalles de la variante en el carrito */
+
 .item-details-variant {
     font-size: 0.9em;
     color: #555;

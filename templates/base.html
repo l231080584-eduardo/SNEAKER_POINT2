@@ -19,7 +19,7 @@
         <a href="{{ url_for('index') }}" class="logo" aria-label="Sneaker Point">
             <span class="logo-wordmark">SNEAKER POINT</span>
         </a>
-        {% if session.get('role') not in ['admin', 'provider'] %}
+        {% if session.get('role') != 'provider' %}
         <form class="header-search" action="{{ url_for('search_products') }}" method="GET" role="search">
             <label class="visually-hidden" for="site-search">Buscar tenis por marca o modelo</label>
             <input id="site-search" type="search" name="q" placeholder="Buscar tenis..." value="{{ request.args.get('q', '') }}">
@@ -33,9 +33,11 @@
                 </a>
             {% endif %}
             {% if session.get('role') == 'customer' %}
-                <a href="{{ url_for('carrito') }}" aria-label="Carrito"><i class="fas fa-shopping-bag" aria-hidden="true"></i><span class="cart-count">{{ session.get('cart', {}).values()|sum }}</span></a>
+                <a href="{{ url_for('carrito') }}" data-cart-open aria-controls="cart-drawer" aria-haspopup="dialog" aria-label="Abrir carrito, {{ session.get('cart', {}).values()|sum }} artículos">
+                    <i class="fas fa-shopping-bag" aria-hidden="true"></i><span class="cart-count" data-cart-count>{{ session.get('cart', {}).values()|sum }}</span>
+                </a>
                 <a href="{{ url_for('logout') }}" aria-label="Cerrar sesión"><i class="fas fa-sign-out-alt" aria-hidden="true"></i></a>
-            {% elif session.get('role') in ['admin', 'provider'] %}
+            {% elif session.get('role') == 'provider' %}
                 <a href="{{ url_for('logout') }}" aria-label="Cerrar sesión"><i class="fas fa-sign-out-alt" aria-hidden="true"></i></a>
             {% else %}
                 <a href="{{ url_for('login') }}">Iniciar sesión</a>
@@ -49,12 +51,7 @@
     <nav>
         <p class="sidebar-heading">Menú principal</p>
         <ul class="sidebar-links">
-            {% if session.get('role') == 'admin' %}
-                <li><a href="{{ url_for('admin_dashboard') }}"><i class="fas fa-chart-line" aria-hidden="true"></i> Panel de control</a></li>
-                <li><a href="{{ url_for('admin_productos') }}"><i class="fas fa-shoe-prints" aria-hidden="true"></i> Catálogo</a></li>
-                <li><a href="{{ url_for('admin_proveedores') }}"><i class="fas fa-truck" aria-hidden="true"></i> Gestión de proveedores</a></li>
-                <li><a href="{{ url_for('admin_ventas') }}"><i class="fas fa-receipt" aria-hidden="true"></i> Ventas</a></li>
-            {% elif session.get('role') == 'provider' %}
+            {% if session.get('role') == 'provider' %}
                 <li><a href="{{ url_for('provider_dashboard') }}"><i class="fas fa-box" aria-hidden="true"></i> Mis productos</a></li>
                 <li><a href="{{ url_for('index') }}"><i class="fas fa-store" aria-hidden="true"></i> Ver tienda</a></li>
             {% else %}
@@ -71,8 +68,8 @@
 <button class="sidebar-backdrop" type="button" aria-label="Cerrar menú" tabindex="-1"></button>
 
 <div class="a11y-widget" data-a11y-widget>
-    <button class="a11y-widget-toggle" type="button" data-a11y-toggle aria-expanded="false" aria-controls="a11y-controls" aria-label="Abrir opciones de accesibilidad">
-        <i class="fas fa-universal-access" aria-hidden="true"></i><span>Accesibilidad</span>
+    <button class="a11y-widget-toggle" type="button" data-a11y-toggle aria-expanded="false" aria-controls="a11y-controls" aria-label="Accesibilidad" title="Accesibilidad">
+        <i class="fas fa-universal-access" aria-hidden="true"></i>
     </button>
     <section class="a11y-controls" id="a11y-controls" aria-label="Controles de accesibilidad" hidden>
         <div class="a11y-text-controls" role="group" aria-label="Ampliación de página">
@@ -82,7 +79,9 @@
             </div>
             <div class="a11y-button-row">
                 <button type="button" data-font-step="-1" aria-label="Reducir ampliación de página">A−</button>
-                <button type="button" data-font-reset>Restablecer</button>
+                <button type="button" data-font-reset aria-label="Restablecer ampliación de página" title="Restablecer ampliación de página">
+                    <i class="fas fa-rotate-right" aria-hidden="true"></i>
+                </button>
                 <button type="button" data-font-step="1" aria-label="Aumentar ampliación de página">A+</button>
             </div>
             <span class="a11y-zoom-help">Actual: <span data-a11y-zoom-description>100%</span>. Máximo: 200%.</span>
@@ -153,10 +152,9 @@
         </section>
     </div>
 </footer>
-<a class="admin-secret-access" data-admin-access href="{{ url_for('admin_login') }}" hidden>Acceso administrativo</a>
 <div class="toast-container" data-toast-container aria-live="polite" aria-atomic="false"></div>
 {% set provider_assistant = session.get('role') == 'provider' and request.endpoint == 'provider_dashboard' %}
-{% if provider_assistant or session.get('role') not in ['admin', 'provider'] %}
+{% if provider_assistant or session.get('role') != 'provider' %}
 <div class="chatbot-widget" data-chatbot data-chatbot-assistant="{{ 'provider' if provider_assistant else 'customer' }}" data-chatbot-greeting="{{ 'Asistente para proveedores. Puedo consultar el catálogo público y el estado de tus propios productos.' if provider_assistant else '¡Hola! Puedo consultar el catálogo, precios y existencias, además de orientarte con tu compra.' }}">
     <section class="chatbot-panel" id="chatbot-panel" data-chatbot-panel role="dialog" aria-modal="false" aria-labelledby="chatbot-title" hidden>
         <header class="chatbot-header">
@@ -203,6 +201,33 @@
     </button>
 </div>
 {% endif %}
+{% if session.get('role') == 'customer' %}
+<dialog class="cart-drawer" id="cart-drawer" data-cart-drawer aria-labelledby="cart-drawer-title" aria-modal="true">
+    <button class="cart-drawer-backdrop" type="button" data-cart-backdrop aria-label="Cerrar carrito"></button>
+    <section class="cart-drawer-panel" aria-label="Contenido del carrito">
+        <header class="cart-drawer-header">
+            <div>
+                <p class="section-kicker">Tu selección</p>
+                <h2 id="cart-drawer-title">Tu carrito <span data-cart-heading-count aria-live="polite">({{ session.get('cart', {}).values()|sum }})</span></h2>
+            </div>
+            <button type="button" class="cart-drawer-close" data-cart-close aria-label="Cerrar carrito">×</button>
+        </header>
+        <div class="cart-drawer-benefit">
+            <div class="cart-drawer-progress" aria-hidden="true"><span data-cart-progress></span></div>
+            <p data-cart-benefit-message role="status" aria-live="polite">El envío y la disponibilidad se confirman al completar tu pedido.</p>
+        </div>
+        <div class="cart-drawer-items" data-cart-items aria-label="Productos en tu carrito"></div>
+        <p class="cart-drawer-empty" data-cart-empty hidden>Tu carrito está vacío. Encuentra tu siguiente par en el catálogo.</p>
+        <p class="cart-drawer-status visually-hidden" data-cart-status role="status" aria-live="polite"></p>
+        <footer class="cart-drawer-footer">
+            <div class="cart-drawer-subtotal"><span>Subtotal</span><strong data-cart-total>$0.00</strong></div>
+            <p>Envío y disponibilidad se confirman al procesar el pedido.</p>
+            <a class="btn-primary btn-full-width" href="{{ url_for('comprar') }}">Finalizar compra</a>
+            <a class="cart-drawer-continue" href="{{ url_for('carrito') }}">Ver carrito completo</a>
+        </footer>
+    </section>
+</dialog>
+{% endif %}
 <script>
     (() => {
         const toastContainer = document.querySelector('[data-toast-container]');
@@ -240,6 +265,7 @@
             let busy = false;
             let activeRequest = null;
             let conversationGeneration = 0;
+            const a11yControls = document.querySelector('.a11y-controls');
 
             const addMessage = (text, sender) => {
                 const message = document.createElement('div');
@@ -264,18 +290,34 @@
                 messageList.scrollTop = messageList.scrollHeight;
             };
 
-            const setOpen = (open) => {
+            const setOpen = (open, { restoreFocus = true, resetConversation = true } = {}) => {
                 panel.hidden = !open;
                 launcher.setAttribute('aria-expanded', String(open));
                 if (open) {
                     input.focus();
                     messageList.scrollTop = messageList.scrollHeight;
+                    window.dispatchEvent(new Event('sneakerpoint:chatbot-opened'));
                 } else {
-                    startNewConversation();
-                    launcher.focus();
+                    if (resetConversation) startNewConversation();
+                    if (restoreFocus) launcher.focus();
                 }
             };
 
+            const panelsOverlap = () => {
+                if (!a11yControls || a11yControls.hidden || panel.hidden) return false;
+                const accessibilityBounds = a11yControls.getBoundingClientRect();
+                const chatbotBounds = panel.getBoundingClientRect();
+                const gap = 8;
+                return accessibilityBounds.left < chatbotBounds.right + gap
+                    && accessibilityBounds.right + gap > chatbotBounds.left
+                    && accessibilityBounds.top < chatbotBounds.bottom + gap
+                    && accessibilityBounds.bottom + gap > chatbotBounds.top;
+            };
+            const closeChatIfOverlapping = () => {
+                window.requestAnimationFrame(() => {
+                    if (panelsOverlap()) setOpen(false, { restoreFocus: false, resetConversation: false });
+                });
+            };
             const startNewConversation = (statusMessage = '') => {
                 conversationGeneration += 1;
                 if (activeRequest) {
@@ -362,6 +404,7 @@
             addMessage(openingMessage, 'assistant');
             launcher.addEventListener('click', () => setOpen(panel.hidden));
             closeButton.addEventListener('click', () => setOpen(false));
+            window.addEventListener('sneakerpoint:accessibility-opened', closeChatIfOverlapping);
             form.addEventListener('submit', (event) => {
                 event.preventDefault();
                 sendMessage(input.value);
@@ -522,6 +565,53 @@
         let preferences = { ...defaultPreferences };
         let zoomPercent = 100;
 
+        const updateZoomLayout = () => {
+            const inverseScale = 100 / zoomPercent;
+            const pageScale = zoomPercent / 100;
+            const effectiveViewportWidth = document.documentElement.clientWidth / pageScale;
+            const viewportWidth = document.documentElement.clientWidth;
+            const viewportHeight = document.documentElement.clientHeight;
+            const chatbotLauncherBottom = effectiveViewportWidth <= 360 ? 88 : 16;
+            const controlsMaxWidth = Math.max(0, Math.min(320, viewportWidth - 32) / pageScale);
+            const widgetMaxWidth = Math.max(0, (viewportWidth - 32) / pageScale);
+            const controlsMaxHeight = Math.max(
+                0,
+                Math.min(440, viewportHeight - 32) / pageScale
+            );
+            const chatbotWidth = Math.max(0, Math.min(380, viewportWidth - 32) / pageScale);
+            const chatbotBottom = (chatbotLauncherBottom + 54 + 14) / pageScale;
+            const chatbotHeight = Math.max(
+                0,
+                Math.min(590, viewportHeight - chatbotBottom * pageScale - 16) / pageScale
+            );
+            const sidebarWidth = Math.max(0, Math.min(320, viewportWidth - 32) / pageScale);
+            const toastWidth = Math.max(0, Math.min(360, viewportWidth - 32) / pageScale);
+            document.documentElement.style.setProperty('--a11y-page-zoom', String(zoomPercent / 100));
+            document.documentElement.style.setProperty('--a11y-drawer-viewport-width', `${window.innerWidth * inverseScale}px`);
+            document.documentElement.style.setProperty('--a11y-drawer-viewport-height', `${window.innerHeight * inverseScale}px`);
+            document.documentElement.style.setProperty('--a11y-drawer-panel-width', `${Math.min(460, window.innerWidth) * inverseScale}px`);
+            document.documentElement.style.setProperty('--a11y-drawer-widget-bottom', `${100 / pageScale}px`);
+            document.documentElement.style.setProperty('--a11y-drawer-controls-height', `${controlsMaxHeight}px`);
+            document.documentElement.style.setProperty('--a11y-controls-width', `${controlsMaxWidth}px`);
+            document.documentElement.style.setProperty('--a11y-controls-height', `${controlsMaxHeight}px`);
+            document.documentElement.style.setProperty('--a11y-widget-scale', String(inverseScale));
+            document.documentElement.style.setProperty('--a11y-widget-max-width', `${widgetMaxWidth}px`);
+            document.documentElement.style.setProperty('--a11y-chatbot-width', `${chatbotWidth}px`);
+            document.documentElement.style.setProperty('--a11y-chatbot-height', `${chatbotHeight}px`);
+            document.documentElement.style.setProperty('--a11y-chatbot-bottom', `${chatbotBottom}px`);
+            document.documentElement.style.setProperty('--a11y-widget-inset', `${16 / pageScale}px`);
+            document.documentElement.style.setProperty('--a11y-chatbot-inset', `${16 / pageScale}px`);
+            document.documentElement.style.setProperty('--a11y-chatbot-launcher-bottom', `${chatbotLauncherBottom / pageScale}px`);
+            document.documentElement.style.setProperty('--a11y-sidebar-width', `${sidebarWidth}px`);
+            document.documentElement.style.setProperty('--a11y-toast-width', `${toastWidth}px`);
+            document.body.style.width = `${effectiveViewportWidth}px`;
+            const compactLayout = zoomPercent > 100 && effectiveViewportWidth <= 1300;
+            document.body.classList.toggle('a11y-compact-layout', compactLayout);
+            document.body.classList.toggle('a11y-narrow-layout', zoomPercent > 100 && effectiveViewportWidth <= 480);
+            document.body.classList.toggle('a11y-chatbot-short', chatbotHeight * pageScale < 280);
+            window.dispatchEvent(new Event('sneakerpoint:widget-layout-updated'));
+        };
+
         const readPreferences = () => {
             try {
                 const savedPreferences = JSON.parse(localStorage.getItem(preferencesKey) || '{}');
@@ -538,7 +628,7 @@
         };
 
         const applyPreferences = () => {
-            document.documentElement.style.setProperty('--a11y-page-zoom', String(zoomPercent / 100));
+            updateZoomLayout();
             zoomValue.value = `${zoomPercent}%`;
             zoomDescription.textContent = `${zoomPercent}%`;
             zoomButtons.forEach((button) => {
@@ -547,7 +637,7 @@
             });
             document.body.classList.toggle('dark-mode', preferences.darkMode);
             document.body.classList.toggle('high-contrast', preferences.highContrast);
-            document.body.classList.toggle('dyslexia-font', preferences.dyslexiaFont);
+            document.body.classList.toggle('show-product-brand', preferences.dyslexiaFont);
             document.querySelectorAll('[data-a11y-setting]').forEach((control) => {
                 control.checked = preferences[control.dataset.a11ySetting] === true;
             });
@@ -565,23 +655,47 @@
 
         readPreferences();
         applyPreferences();
+        window.addEventListener('resize', updateZoomLayout);
 
         const a11yWidget = document.querySelector('[data-a11y-widget]');
         const a11yToggle = a11yWidget.querySelector('[data-a11y-toggle]');
         const a11yControls = a11yWidget.querySelector('.a11y-controls');
-        const setA11yOpen = (open) => {
+        const chatbotPanel = document.querySelector('[data-chatbot-panel]');
+        const panelsOverlap = () => {
+            if (a11yControls.hidden || !chatbotPanel || chatbotPanel.hidden) return false;
+            const accessibilityBounds = a11yControls.getBoundingClientRect();
+            const chatbotBounds = chatbotPanel.getBoundingClientRect();
+            const gap = 8;
+            return accessibilityBounds.left < chatbotBounds.right + gap
+                && accessibilityBounds.right + gap > chatbotBounds.left
+                && accessibilityBounds.top < chatbotBounds.bottom + gap
+                && accessibilityBounds.bottom + gap > chatbotBounds.top;
+        };
+        const closeAccessibilityIfOverlapping = (restoreFocus = false) => {
+            window.requestAnimationFrame(() => {
+                if (panelsOverlap()) {
+                    setA11yOpen(false, restoreFocus && a11yControls.contains(document.activeElement));
+                }
+            });
+        };
+        const setA11yOpen = (open, restoreFocus = true) => {
             a11yControls.hidden = !open;
             a11yToggle.setAttribute('aria-expanded', String(open));
-            a11yToggle.setAttribute('aria-label', open ? 'Cerrar opciones de accesibilidad' : 'Abrir opciones de accesibilidad');
             if (open) {
                 a11yControls.querySelector('button, input')?.focus();
-            } else {
+                window.dispatchEvent(new Event('sneakerpoint:accessibility-opened'));
+            } else if (restoreFocus) {
                 a11yToggle.focus();
             }
         };
         a11yToggle.addEventListener('click', () => setA11yOpen(a11yControls.hidden));
+        window.addEventListener('sneakerpoint:chatbot-opened', () => closeAccessibilityIfOverlapping());
+        window.addEventListener('sneakerpoint:widget-layout-updated', () => closeAccessibilityIfOverlapping(true));
         document.addEventListener('click', (event) => {
-            if (!a11yControls.hidden && !a11yWidget.contains(event.target)) setA11yOpen(false);
+            const chatbotWidget = document.querySelector('[data-chatbot]');
+            if (!a11yControls.hidden && !a11yWidget.contains(event.target) && !chatbotWidget?.contains(event.target)) {
+                setA11yOpen(false, false);
+            }
         });
         document.addEventListener('keydown', (event) => {
             if (event.key === 'Escape' && !a11yControls.hidden) setA11yOpen(false);
@@ -743,20 +857,243 @@
             }
         });
 
-        const secret = 'sneakeradmin';
-        const accessLink = document.querySelector('[data-admin-access]');
-        let typed = '';
-
-        document.addEventListener('keydown', (event) => {
-            if (event.key.length !== 1 || event.ctrlKey || event.altKey || event.metaKey) return;
-            if (event.target.matches('input, textarea, select, [contenteditable="true"]')) return;
-            typed = (typed + event.key.toLowerCase()).slice(-secret.length);
-            if (typed === secret) {
-                accessLink.hidden = false;
-                accessLink.focus();
-            }
-        });
     })();
 </script>
+{% if session.get('role') == 'customer' %}
+<script>
+(() => {
+    const drawer = document.querySelector('[data-cart-drawer]');
+    const cartItems = drawer.querySelector('[data-cart-items]');
+    const emptyMessage = drawer.querySelector('[data-cart-empty]');
+    const totalElement = drawer.querySelector('[data-cart-total]');
+    const status = drawer.querySelector('[data-cart-status]');
+    const countElement = document.querySelector('[data-cart-count]');
+    const headingCount = drawer.querySelector('[data-cart-heading-count]');
+    const benefitMessage = drawer.querySelector('[data-cart-benefit-message]');
+    const progress = drawer.querySelector('[data-cart-progress]');
+    const closeButton = drawer.querySelector('[data-cart-close]');
+    const accessibilityWidget = document.querySelector('[data-a11y-widget]');
+    const originalWidgetParent = accessibilityWidget.parentNode;
+    let activeTrigger = null;
+    let widgetPlaceholder = null;
+
+    const formatMoney = (value) => new Intl.NumberFormat('es-MX', {
+        style: 'currency',
+        currency: 'MXN'
+    }).format(value);
+
+    const updateCount = (count) => {
+        countElement.textContent = String(count);
+        headingCount.textContent = `(${count})`;
+        countElement.closest('[data-cart-open]').setAttribute('aria-label', `Abrir carrito, ${count} artículos`);
+    };
+
+    const createItem = (item) => {
+        const article = document.createElement('article');
+        article.className = 'cart-drawer-item';
+
+        const image = document.createElement('img');
+        image.className = 'cart-drawer-image';
+        image.src = item.image || 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=300&q=80';
+        image.alt = `Tenis ${item.name}`;
+        image.loading = 'lazy';
+
+        const details = document.createElement('div');
+        details.className = 'cart-drawer-item-details';
+        const name = document.createElement('h3');
+        name.textContent = item.name;
+        const variant = document.createElement('p');
+        variant.textContent = `${item.brand ? `${item.brand} · ` : ''}Talla ${item.size}`;
+        const unitPrice = document.createElement('p');
+        unitPrice.className = 'cart-drawer-unit-price';
+        unitPrice.textContent = `${formatMoney(item.price)} c/u`;
+        details.append(name, variant, unitPrice);
+
+        const lineTotal = document.createElement('strong');
+        lineTotal.className = 'cart-drawer-line-total';
+        lineTotal.textContent = formatMoney(item.subtotal);
+
+        const controls = document.createElement('div');
+        controls.className = 'cart-drawer-quantity';
+        const decrease = document.createElement('button');
+        decrease.type = 'button';
+        decrease.dataset.cartAction = 'decrease';
+        decrease.dataset.cartKey = item.cart_key;
+        decrease.setAttribute('aria-label', `Reducir cantidad de ${item.name}`);
+        decrease.textContent = '−';
+        decrease.disabled = item.quantity <= 1;
+        const quantity = document.createElement('span');
+        quantity.textContent = String(item.quantity);
+        quantity.setAttribute('aria-label', `Cantidad: ${item.quantity}`);
+        const increase = document.createElement('button');
+        increase.type = 'button';
+        increase.dataset.cartAction = 'increase';
+        increase.dataset.cartKey = item.cart_key;
+        increase.setAttribute('aria-label', `Aumentar cantidad de ${item.name}`);
+        increase.textContent = '+';
+        increase.disabled = item.quantity >= item.stock;
+        controls.append(decrease, quantity, increase);
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'cart-drawer-remove';
+        remove.dataset.cartAction = 'remove';
+        remove.dataset.cartKey = item.cart_key;
+        remove.setAttribute('aria-label', `Eliminar ${item.name} talla ${item.size} del carrito`);
+        remove.textContent = 'Eliminar';
+
+        const itemFooter = document.createElement('div');
+        itemFooter.className = 'cart-drawer-item-footer';
+        itemFooter.append(controls, lineTotal);
+        details.append(itemFooter, remove);
+        article.append(image, details);
+        return article;
+    };
+
+    const renderCart = (data) => {
+        const fragment = document.createDocumentFragment();
+        data.items.forEach((item) => fragment.append(createItem(item)));
+        cartItems.replaceChildren(fragment);
+        totalElement.textContent = formatMoney(data.total);
+        updateCount(data.count);
+        emptyMessage.hidden = data.items.length > 0;
+        progress.style.width = data.count > 0 ? '100%' : '0%';
+        benefitMessage.textContent = data.count > 0
+            ? `Tu selección suma ${formatMoney(data.total)}. El envío y la disponibilidad se confirman al completar tu pedido.`
+            : 'El envío y la disponibilidad se confirman al completar tu pedido.';
+    };
+
+    const fetchCart = async () => {
+        const response = await fetch('{{ url_for("cart_contents") }}', {
+            headers: { 'Accept': 'application/json' },
+            credentials: 'same-origin'
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'No fue posible cargar el carrito.');
+        renderCart(data);
+    };
+
+    const moveAccessibilityWidgetIntoDrawer = () => {
+        widgetPlaceholder = document.createComment('accessibility widget position');
+        originalWidgetParent.insertBefore(widgetPlaceholder, accessibilityWidget);
+        drawer.append(accessibilityWidget);
+    };
+
+    const restoreAccessibilityWidget = () => {
+        if (!widgetPlaceholder) return;
+        widgetPlaceholder.parentNode.insertBefore(accessibilityWidget, widgetPlaceholder);
+        widgetPlaceholder.remove();
+        widgetPlaceholder = null;
+    };
+
+    const openDrawer = async (trigger) => {
+        if (drawer.open) return;
+        activeTrigger = trigger || document.activeElement;
+        moveAccessibilityWidgetIntoDrawer();
+        drawer.showModal();
+        drawer.classList.remove('is-closing');
+        drawer.querySelector('[data-cart-items]').setAttribute('aria-busy', 'true');
+        status.textContent = 'Actualizando tu carrito…';
+        requestAnimationFrame(() => drawer.classList.add('is-open'));
+        closeButton.focus();
+        try {
+            await fetchCart();
+            status.textContent = '';
+        } catch (error) {
+            status.textContent = error.message || 'No fue posible cargar el carrito.';
+            window.showToast(status.textContent, 'error');
+        } finally {
+            cartItems.removeAttribute('aria-busy');
+        }
+    };
+
+    const closeDrawer = () => {
+        if (!drawer.open || drawer.classList.contains('is-closing')) return;
+        drawer.classList.remove('is-open');
+        drawer.classList.add('is-closing');
+        window.setTimeout(() => {
+            if (drawer.open) drawer.close();
+        }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 240);
+    };
+
+    drawer.addEventListener('close', () => {
+        drawer.classList.remove('is-closing', 'is-open');
+        restoreAccessibilityWidget();
+        if (activeTrigger && document.contains(activeTrigger)) activeTrigger.focus();
+        activeTrigger = null;
+    });
+    drawer.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        closeDrawer();
+    });
+    drawer.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !drawer.querySelector('.a11y-controls').hidden) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeDrawer();
+    });
+    drawer.querySelector('[data-cart-backdrop]').addEventListener('click', closeDrawer);
+    closeButton.addEventListener('click', closeDrawer);
+
+    document.querySelectorAll('[data-cart-open]').forEach((trigger) => {
+        trigger.addEventListener('click', (event) => {
+            event.preventDefault();
+            openDrawer(trigger);
+        });
+    });
+
+    cartItems.addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-cart-action]');
+        if (!button || button.disabled) return;
+        const item = button.closest('.cart-drawer-item');
+        const quantity = Number(item.querySelector('.cart-drawer-quantity span').textContent);
+        const nextQuantity = button.dataset.cartAction === 'remove'
+            ? 0
+            : quantity + (button.dataset.cartAction === 'increase' ? 1 : -1);
+        button.disabled = true;
+        status.textContent = 'Actualizando tu carrito…';
+        try {
+            const response = await fetch('{{ url_for("update_cart_quantity") }}', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cart_key: button.dataset.cartKey, quantity: nextQuantity })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'No fue posible actualizar la cantidad.');
+            renderCart(data);
+            status.textContent = 'Carrito actualizado.';
+        } catch (error) {
+            status.textContent = error.message || 'No fue posible actualizar la cantidad.';
+            window.showToast(status.textContent, 'error');
+            button.disabled = false;
+        }
+    });
+
+    document.querySelectorAll('form.product-actions').forEach((form) => {
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const submitButton = form.querySelector('button[type="submit"]');
+            submitButton.disabled = true;
+            try {
+                const response = await fetch(form.action, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/json' },
+                    body: new FormData(form)
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'No fue posible agregar el producto.');
+                await openDrawer(submitButton);
+            } catch (error) {
+                window.showToast(error.message || 'No fue posible agregar el producto.', 'error');
+            } finally {
+                submitButton.disabled = false;
+            }
+        });
+    });
+})();
+</script>
+{% endif %}
 </body>
 </html>

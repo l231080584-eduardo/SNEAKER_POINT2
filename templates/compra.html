@@ -6,15 +6,74 @@
 <section class="checkout-form-container">
     <p class="section-kicker">Un paso más</p>
     <h1 class="page-title">Entrega y pago</h1>
+    {% if not totp_enabled %}
+    <section class="totp-enrollment-card" id="totp-enrollment" aria-labelledby="totp-enrollment-title">
+        <header class="totp-enrollment-header">
+            <p class="section-kicker">Protege tu compra</p>
+            <h2 id="totp-enrollment-title">Autenticación en dos pasos</h2>
+            <p>Usa una app de autenticación de terceros para confirmar tus compras con mayor seguridad.</p>
+        </header>
+        <div class="totp-step-indicator" aria-label="Paso 1 de 2">
+            <span class="totp-step-dot is-active" data-totp-step-dot="1" aria-current="step">1</span>
+            <span class="totp-step-line" aria-hidden="true"></span>
+            <span class="totp-step-dot" data-totp-step-dot="2">2</span>
+            <span class="totp-step-label" data-totp-step-label>Paso 1 de 2 · Vincular app</span>
+        </div>
+        <div class="totp-step-content" id="totp-enrollment-step-1">
+            <div class="totp-setup-grid">
+                <section class="totp-qr-panel" aria-labelledby="totp-qr-title">
+                    <h3 id="totp-qr-title">1. Escanea el código QR</h3>
+                    <p>Abre Google Authenticator, Microsoft Authenticator u otra app compatible y escanéalo.</p>
+                    <div class="totp-qr-frame">
+                        <img src="{{ totp_setup.qr_data_url }}" alt="Código QR para vincular la app autenticadora" width="220" height="220">
+                    </div>
+                </section>
+                <section class="totp-manual-panel" aria-labelledby="totp-manual-title">
+                    <h3 id="totp-manual-title">¿No puedes escanearlo?</h3>
+                    <p>Ingresa esta clave manualmente en tu app de autenticación.</p>
+                    <div class="totp-secret-row">
+                        <code id="totp-manual-secret">{{ totp_setup.manual_secret }}</code>
+                        <button type="button" class="totp-copy-button" id="totp-copy-secret">
+                            <i class="fas fa-copy" aria-hidden="true"></i><span>Copiar</span>
+                        </button>
+                    </div>
+                    <p class="totp-copy-feedback" id="totp-copy-feedback" role="status" aria-live="polite"></p>
+                </section>
+            </div>
+            <div class="totp-step-actions">
+                <button type="button" class="btn-secondary" disabled>Volver</button>
+                <button type="button" class="btn-primary" id="totp-next-step">Siguiente <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+            </div>
+        </div>
+        <div class="totp-step-content" id="totp-enrollment-step-2" hidden>
+            <div class="totp-verification-panel">
+                <span class="totp-verification-icon" aria-hidden="true"><i class="fas fa-shield-alt"></i></span>
+                <h3>Verifica tu app</h3>
+                <p>Ingresa el código actual de 6 dígitos que aparece en tu app autenticadora.</p>
+                <form id="totp-activation-form" class="totp-activation-form" novalidate>
+                    <div class="form-group">
+                        <label for="totp-activation-code">Código de verificación</label>
+                        <input id="totp-activation-code" name="codigo_totp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-describedby="totp-activation-feedback" aria-invalid="false" required>
+                    </div>
+                    <p class="totp-feedback" id="totp-activation-feedback" role="status" aria-live="polite"></p>
+                    <div class="totp-step-actions">
+                        <button type="button" class="btn-secondary" id="totp-back-step"><i class="fas fa-arrow-left" aria-hidden="true"></i> Volver</button>
+                        <button type="submit" class="btn-primary" id="totp-activate-button">Vincular app</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+    {% endif %}
     <div class="checkout-layout">
-        <form action="{{ url_for('comprar') }}" method="POST" class="standard-form">
+        <form action="{{ url_for('comprar') }}" method="POST" class="standard-form" id="checkout-order-form" {% if not totp_enabled %}hidden{% endif %}>
             <h2>Contacto</h2>
             <div class="form-row">
                 <div class="form-group"><label for="nombre">Nombre</label><input id="nombre" name="nombre" value="{{ customer.nombre if customer else '' }}" required></div>
                 <div class="form-group"><label for="apellido">Apellido</label><input id="apellido" name="apellido" value="{{ customer.apellido if customer else '' }}" required></div>
             </div>
             <div class="form-group"><label for="correo">Correo</label><input id="correo" name="correo" type="email" value="{{ customer.correo if customer else '' }}" required></div>
-            <div class="form-group"><label for="telefono">Teléfono</label><input id="telefono" name="telefono" type="tel" value="{{ customer.telefono if customer else '' }}" required></div>
+            <div class="form-group"><label for="telefono">Teléfono</label><input id="telefono" name="telefono" type="tel" value="{{ customer.telefono if customer else '' }}" required><small>Teléfono de contacto para la entrega.</small></div>
             <h2>Dirección de entrega</h2>
             <div class="form-group"><label for="calle">Calle</label><input id="calle" name="calle" autocomplete="address-line1" required></div>
             <div class="form-row">
@@ -42,14 +101,137 @@
         </aside>
     </div>
 </section>
+<dialog class="totp-checkout-dialog totp-verification-panel" id="checkout-totp-dialog" aria-labelledby="checkout-totp-title">
+    <header class="totp-dialog-heading">
+        <p class="section-kicker">Confirmación segura</p>
+        <button type="button" class="icon-button" data-dialog-close aria-label="Cerrar"><i class="fas fa-times" aria-hidden="true"></i></button>
+    </header>
+    <span class="totp-verification-icon" aria-hidden="true"><i class="fas fa-shield-alt"></i></span>
+    <h2 id="checkout-totp-title">Confirma tu compra</h2>
+    <p>Ingresa el código actual de 6 dígitos de tu app autenticadora.</p>
+    <form id="checkout-totp-form" class="totp-activation-form" novalidate>
+        <div class="form-group">
+            <label for="checkout-totp-code">Código de 6 dígitos</label>
+            <input id="checkout-totp-code" name="codigo_totp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-describedby="checkout-totp-feedback" aria-invalid="false" required>
+        </div>
+        <p class="totp-feedback" id="checkout-totp-feedback" role="status" aria-live="polite"></p>
+        <div class="totp-step-actions">
+            <button type="button" class="btn-secondary" data-dialog-close>Cancelar</button>
+            <button type="submit" class="btn-primary">Confirmar código</button>
+        </div>
+    </form>
+</dialog>
 <script>
 (() => {
-    const form = document.querySelector('.standard-form');
+    const form = document.getElementById('checkout-order-form');
+    const enrollment = document.getElementById('totp-enrollment');
+    const activationForm = document.getElementById('totp-activation-form');
+    const activationCode = document.getElementById('totp-activation-code');
+    const firstStep = document.getElementById('totp-enrollment-step-1');
+    const secondStep = document.getElementById('totp-enrollment-step-2');
+    const nextStepButton = document.getElementById('totp-next-step');
+    const backStepButton = document.getElementById('totp-back-step');
+    const stepDots = document.querySelectorAll('[data-totp-step-dot]');
+    const stepLabel = document.querySelector('[data-totp-step-label]');
+    const activationFeedback = document.getElementById('totp-activation-feedback');
+    const copySecretButton = document.getElementById('totp-copy-secret');
+    const copyFeedback = document.getElementById('totp-copy-feedback');
     const metodoSelect = document.getElementById('metodo_pago');
     const paymentHelp = document.getElementById('payment-help');
     const submitBtn = document.getElementById('checkout-submit');
+    const totpDialog = document.getElementById('checkout-totp-dialog');
+    const totpForm = document.getElementById('checkout-totp-form');
+    const totpCode = document.getElementById('checkout-totp-code');
+    const totpFeedback = document.getElementById('checkout-totp-feedback');
+    let totpEnabled = {{ totp_enabled|tojson }};
+    let totpVerified = false;
 
     if (!form || !metodoSelect) return;
+
+    const showEnrollmentStep = (step) => {
+        firstStep.hidden = step !== 1;
+        secondStep.hidden = step !== 2;
+        stepDots.forEach((dot) => {
+            const active = Number(dot.dataset.totpStepDot) === step;
+            dot.classList.toggle('is-active', active);
+            if (active) dot.setAttribute('aria-current', 'step');
+            else dot.removeAttribute('aria-current');
+        });
+        stepLabel.textContent = step === 1 ? 'Paso 1 de 2 · Vincular app' : 'Paso 2 de 2 · Verificar código';
+        document.querySelector('.totp-step-indicator').setAttribute('aria-label', `Paso ${step} de 2`);
+    };
+
+    nextStepButton?.addEventListener('click', () => {
+        showEnrollmentStep(2);
+        activationCode.focus();
+    });
+
+    backStepButton?.addEventListener('click', () => {
+        showEnrollmentStep(1);
+        activationFeedback.textContent = '';
+        activationFeedback.dataset.state = '';
+        activationCode.value = '';
+        activationCode.setAttribute('aria-invalid', 'false');
+        nextStepButton.focus();
+    });
+
+    activationCode?.addEventListener('input', () => {
+        activationCode.value = activationCode.value.replace(/\D/g, '').slice(0, 6);
+        activationFeedback.textContent = '';
+        activationFeedback.dataset.state = '';
+        activationCode.setAttribute('aria-invalid', 'false');
+    });
+
+    copySecretButton?.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(document.getElementById('totp-manual-secret').textContent.trim());
+            copyFeedback.textContent = 'Clave copiada.';
+            window.setTimeout(() => { copyFeedback.textContent = ''; }, 2500);
+        } catch (error) {
+            copyFeedback.textContent = 'No se pudo copiar. Selecciona la clave y cópiala manualmente.';
+        }
+    });
+
+    if (activationForm) {
+        activationForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            activationFeedback.textContent = '';
+            activationFeedback.dataset.state = '';
+            if (!/^\d{6}$/.test(activationCode.value)) {
+                activationFeedback.textContent = 'Ingresa un código de 6 dígitos.';
+                activationFeedback.dataset.state = 'error';
+                activationCode.setAttribute('aria-invalid', 'true');
+                activationCode.focus();
+                return;
+            }
+            try {
+                activationForm.querySelector('button[type="submit"]').disabled = true;
+                const response = await fetch('/checkout/totp/activar', {
+                    method: 'POST',
+                    headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+                    body: JSON.stringify({codigo_totp: activationCode.value})
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'No se pudo vincular la app autenticadora.');
+                totpEnabled = true;
+                enrollment.hidden = true;
+                form.hidden = false;
+                activationCode.value = '';
+                activationCode.setAttribute('aria-invalid', 'false');
+                activationFeedback.textContent = '';
+                window.showToast(data.message || 'App autenticadora vinculada.', 'success');
+                form.querySelector('input')?.focus();
+            } catch (error) {
+                activationFeedback.textContent = error.message || 'Código incorrecto o expirado. Revisa tu app e inténtalo de nuevo.';
+                activationFeedback.dataset.state = 'error';
+                activationCode.setAttribute('aria-invalid', 'true');
+                window.showToast(error.message || 'No se pudo vincular la app autenticadora.', 'error');
+            } finally {
+                const activateButton = document.getElementById('totp-activate-button');
+                if (activateButton && !totpEnabled) activateButton.disabled = false;
+            }
+        });
+    }
 
     metodoSelect.addEventListener('change', () => {
         if (metodoSelect.value === 'Mercado Pago') {
@@ -62,8 +244,20 @@
     });
 
     form.addEventListener('submit', async (event) => {
-        if (metodoSelect.value !== 'Mercado Pago') return;
         event.preventDefault();
+        if (!totpEnabled) {
+            window.showToast('Vincula primero tu app autenticadora.', 'error');
+            return;
+        }
+        if (!totpVerified) {
+            totpDialog.showModal();
+            totpCode.focus();
+            return;
+        }
+        if (metodoSelect.value !== 'Mercado Pago') {
+            form.submit();
+            return;
+        }
 
         let paymentWindow;
         try {
@@ -118,6 +312,55 @@
             submitBtn.textContent = 'Pagar con Mercado Pago';
             window.showToast(error.message || 'No se pudo iniciar el pago. Intenta de nuevo.', 'error');
         }
+    });
+
+    totpForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        totpFeedback.textContent = '';
+        totpFeedback.dataset.state = '';
+        if (!/^\d{6}$/.test(totpCode.value)) {
+            totpFeedback.textContent = 'Ingresa un código de 6 dígitos.';
+            totpFeedback.dataset.state = 'error';
+            totpCode.setAttribute('aria-invalid', 'true');
+            totpCode.focus();
+            return;
+        }
+        try {
+            const response = await fetch('/checkout/confirmar-totp', {
+                method: 'POST',
+                headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+                body: JSON.stringify({codigo_totp: totpCode.value})
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Código TOTP inválido.');
+            totpVerified = true;
+            totpCode.setAttribute('aria-invalid', 'false');
+            totpDialog.close();
+            window.showToast(data.message || 'Código TOTP validado.', 'success');
+            form.requestSubmit();
+        } catch (error) {
+            totpFeedback.textContent = error.message || 'Código incorrecto o expirado. Revisa tu app e inténtalo de nuevo.';
+            totpFeedback.dataset.state = 'error';
+            totpCode.setAttribute('aria-invalid', 'true');
+            window.showToast(error.message || 'No se pudo validar el código.', 'error');
+        }
+    });
+
+    totpCode.addEventListener('input', () => {
+        totpCode.value = totpCode.value.replace(/\D/g, '').slice(0, 6);
+        totpFeedback.textContent = '';
+        totpFeedback.dataset.state = '';
+        totpCode.setAttribute('aria-invalid', 'false');
+    });
+
+    totpDialog.querySelectorAll('[data-dialog-close]').forEach((button) => {
+        button.addEventListener('click', () => totpDialog.close());
+    });
+    totpDialog.addEventListener('close', () => {
+        totpCode.value = '';
+        totpCode.setAttribute('aria-invalid', 'false');
+        totpFeedback.textContent = '';
+        totpFeedback.dataset.state = '';
     });
 })();
 </script>

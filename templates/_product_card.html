@@ -20,9 +20,9 @@
         </form>
         {% endif %}
     </div>
+    <p class="product-image-brand">{{ p.marca }}{% if p.color %} · {{ p.color }}{% endif %}</p>
     <div class="product-info">
         <h3 class="product-title">{{ p.nombre }}</h3>
-        <p class="product-brand">{{ p.marca }}{% if p.color %} · {{ p.color }}{% endif %}</p>
         {% if p.descripcion %}<p class="product-description">{{ p.descripcion }}</p>{% endif %}
         <div class="product-pricing">
             <p class="product-price">${{ "{:,.2f}".format(p.precio) }} MXN</p>

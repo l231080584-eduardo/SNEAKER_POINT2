@@ -64,7 +64,7 @@ a {
     padding: clamp(24px, 4vw, 48px) clamp(18px, 4vw, 54px) 76px;
 }
 
-/* Navigation */
+
 .main-header {
     padding-inline: clamp(16px, 4vw, 56px);
     color: #fff;
@@ -154,7 +154,7 @@ a {
     color: #ffad7b;
 }
 
-/* Storefront landing and catalog */
+
 .home-hero {
     position: relative;
     min-height: clamp(330px, 42vw, 490px);
@@ -370,7 +370,7 @@ a {
     opacity: .82;
 }
 
-/* Buttons, feedback and forms */
+
 .btn-primary, button.btn-primary, .hero-search button,
 .chatbot-launcher, .chatbot-form button {
     border: 1px solid transparent;
@@ -507,7 +507,7 @@ a {
     color: var(--orange-dark);
 }
 
-/* Cart, checkout and account pages */
+
 .cart-layout, .checkout-layout {
     gap: clamp(18px, 3vw, 30px);
 }
@@ -562,7 +562,7 @@ a {
     color: var(--ink);
 }
 
-/* Admin and provider workspaces */
+
 .dashboard-heading {
     align-items: center;
     margin-bottom: 26px;
@@ -694,7 +694,7 @@ a {
     gap: 12px;
 }
 
-/* Shared footer and chatbot */
+
 .main-footer {
     margin-top: 34px;
     padding: clamp(28px, 5vw, 52px) clamp(18px, 4vw, 56px);
@@ -721,12 +721,12 @@ a {
 }
 
 .chatbot-widget {
-    gap: 14px;
+    gap: calc(14px * var(--a11y-widget-scale, 1));
 }
 
 .chatbot-launcher {
-    min-height: 54px;
-    padding: 13px 19px;
+    min-height: calc(54px * var(--a11y-widget-scale, 1));
+    padding: calc(13px * var(--a11y-widget-scale, 1)) calc(19px * var(--a11y-widget-scale, 1));
     box-shadow: 0 10px 28px rgba(35, 26, 20, .24);
 }
 
@@ -737,13 +737,13 @@ a {
 }
 
 .chatbot-header {
-    padding: 17px 18px;
+    padding: calc(17px * var(--a11y-widget-scale, 1)) calc(18px * var(--a11y-widget-scale, 1));
     background: linear-gradient(115deg, #262522, #3b3833);
 }
 
 .chatbot-header h2 {
     color: #fff;
-    font-size: 17px;
+    font-size: calc(1.0625rem * var(--a11y-widget-scale, 1));
 }
 
 .chatbot-header p {
@@ -797,7 +797,7 @@ a {
     background: var(--orange-dark);
 }
 
-/* Accessibility modes and responsive layouts */
+
 body.dark-mode {
     --ink: #f3f1ed;
     --muted: #c7c2bb;
@@ -1069,16 +1069,17 @@ body.high-contrast .home-hero h1 span {
     }
 
     .chatbot-widget {
-        right: max(12px, env(safe-area-inset-right));
-        bottom: calc(max(12px, env(safe-area-inset-bottom)) + 76px);
+        right: max(var(--a11y-chatbot-inset, 16px), env(safe-area-inset-right));
+        bottom: max(var(--a11y-chatbot-launcher-bottom, 16px), env(safe-area-inset-bottom));
     }
 
     .chatbot-panel {
-        right: max(8px, env(safe-area-inset-right));
-        bottom: calc(max(12px, env(safe-area-inset-bottom)) + 136px);
-        width: min(420px, calc(100vw - 16px));
-        height: min(640px, calc(100dvh - 170px));
-        min-height: min(340px, calc(100dvh - 190px));
+        right: max(var(--a11y-chatbot-inset, 16px), env(safe-area-inset-right));
+        bottom: var(--a11y-chatbot-bottom, 82px);
+        width: min(var(--a11y-chatbot-width, 380px), calc(100vw - 2rem));
+        height: var(--a11y-chatbot-height, min(590px, calc(100dvh - 6rem)));
+        min-height: min(360px, var(--a11y-chatbot-height, calc(100dvh - 6rem)));
+        max-height: min(var(--a11y-chatbot-height, calc(100dvh - 6rem)), calc(100dvh - 2rem));
     }
 }
 
@@ -1091,7 +1092,7 @@ body.high-contrast .home-hero h1 span {
     }
 }
 
-/* Override legacy !important palette declarations in storefront.css. */
+
 .main-header {
     color: var(--ink) !important;
     background: rgba(255, 255, 255, .98) !important;
@@ -1387,7 +1388,7 @@ body.high-contrast .main-header .user-actions a.btn-primary {
     border-color: #ff0 !important;
 }
 
-/* Consistent controls and surface contrast across every shared template. */
+
 .btn-primary,
 button.btn-primary,
 .btn-secondary,

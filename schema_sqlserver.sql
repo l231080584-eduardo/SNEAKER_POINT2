@@ -4,8 +4,32 @@ CREATE TABLE clientes (
     apellido VARCHAR(120) NOT NULL,
     correo VARCHAR(255) COLLATE Latin1_General_100_CI_AS NOT NULL UNIQUE,
     contraseña VARCHAR(255) NOT NULL,
-    telefono VARCHAR(40) NOT NULL
+    telefono VARCHAR(40) NOT NULL,
+    totp_secret VARCHAR(255) NULL,
+    totp_enabled BIT NOT NULL CONSTRAINT DF_clientes_totp_enabled DEFAULT 0
 );
+
+IF COL_LENGTH('dbo.clientes', 'totp_secret') IS NULL
+    ALTER TABLE dbo.clientes ADD totp_secret VARCHAR(255) NULL;
+IF COL_LENGTH('dbo.clientes', 'totp_enabled') IS NULL
+    ALTER TABLE dbo.clientes ADD totp_enabled BIT NOT NULL CONSTRAINT DF_clientes_totp_enabled DEFAULT 0;
+
+CREATE TABLE codigos_otp (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    usuario_id INT NOT NULL,
+    codigo_hash VARCHAR(64) NULL,
+    tipo VARCHAR(20) NOT NULL CHECK (tipo IN ('LOGIN_EMAIL', 'COMPRA_SMS')),
+    expira_en DATETIME2 NOT NULL,
+    usado BIT NOT NULL DEFAULT 0,
+    intentos INT NOT NULL DEFAULT 0 CHECK (intentos >= 0 AND intentos <= 3),
+    CONSTRAINT codigos_otp_cliente_fk FOREIGN KEY (usuario_id)
+        REFERENCES clientes(id_clientes) ON DELETE CASCADE
+);
+
+ALTER TABLE codigos_otp ALTER COLUMN codigo_hash VARCHAR(64) NULL;
+
+CREATE INDEX codigos_otp_usuario_tipo_idx
+    ON codigos_otp (usuario_id, tipo, expira_en DESC);
 
 CREATE TABLE proveedores (
     id_proveedor BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
