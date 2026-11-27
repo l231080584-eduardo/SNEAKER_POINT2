@@ -4,7 +4,7 @@
 .idea
 tests
 scripts
-static
+/static
 __pycache__
 **/__pycache__/**
 *.py[cod]
