@@ -6,8 +6,8 @@ import index
 
 
 class SessionTimeoutTests(unittest.TestCase):
-    def test_idle_timeout_is_ten_minutes(self):
-        self.assertEqual(index.SESSION_IDLE_TIMEOUT, timedelta(minutes=10))
+    def test_idle_timeout_is_one_minute(self):
+        self.assertEqual(index.SESSION_IDLE_TIMEOUT, timedelta(minutes=1))
 
     def test_successful_customer_email_verification_starts_idle_timer(self):
         client = index.app.test_client()

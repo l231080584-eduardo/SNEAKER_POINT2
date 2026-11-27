@@ -42,7 +42,7 @@ load_dotenv()
 
 app = Flask(__name__, static_folder="public/static", static_url_path="/static")
 app.secret_key = os.getenv("SECRET_KEY") or os.urandom(32)
-SESSION_IDLE_TIMEOUT = timedelta(minutes=10)
+SESSION_IDLE_TIMEOUT = timedelta(minutes=1)
 
 
 @app.before_request
