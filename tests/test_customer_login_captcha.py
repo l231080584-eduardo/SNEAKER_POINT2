@@ -38,7 +38,7 @@ class CustomerLoginCaptchaTests(unittest.TestCase):
             "next": "/catalogo",
         })
 
-    def test_third_failed_attempt_locks_login_for_three_minutes(self):
+    def test_third_failed_attempt_locks_login_for_one_minute(self):
         with patch.object(index, "_db_query", return_value=None):
             self._submit_wrong_credentials()
             self._submit_wrong_credentials()
@@ -48,8 +48,8 @@ class CustomerLoginCaptchaTests(unittest.TestCase):
                 response = self._submit_wrong_credentials()
 
         self.assertEqual(response.status_code, 429)
-        self.assertIn(b"3 minutos", response.data)
-        self.assertIn(b'data-lock-remaining="180.0"', response.data)
+        self.assertIn(b"1 minuto", response.data)
+        self.assertIn(b'data-lock-remaining="60.0"', response.data)
         self.assertIn(b"button.disabled = true", response.data)
         self.assertNotIn(b'id="login-puzzle-slider"', response.data)
         with self.client.session_transaction() as browser_session:

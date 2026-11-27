@@ -975,7 +975,7 @@ def login():
                 datetime.now(timezone.utc).timestamp()
                 + CUSTOMER_LOGIN_LOCK_DURATION.total_seconds()
             )
-            message = "Demasiados intentos. El inicio de sesión se bloqueó durante 3 minutos."
+            message = "Demasiados intentos. El inicio de sesión se bloqueó durante 1 minuto."
             if request.accept_mimetypes.best == "application/json":
                 return jsonify({
                     "error": message,
@@ -1116,7 +1116,7 @@ LOGIN_PUZZLE_MAX_OFFSET = (
 LOGIN_PUZZLE_MIN_OFFSET = 38
 LOGIN_PUZZLE_LIFETIME = timedelta(minutes=5)
 CUSTOMER_LOGIN_MAX_FAILURES = 3
-CUSTOMER_LOGIN_LOCK_DURATION = timedelta(minutes=3)
+CUSTOMER_LOGIN_LOCK_DURATION = timedelta(minutes=1)
 
 
 def _new_login_puzzle(session_key):
